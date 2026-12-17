@@ -123,11 +123,8 @@ func (n *Node) becomeFollower(term uint64) {
 }
 
 func (n *Node) lastLogIndexAndTerm() (uint64, uint64) {
-	if len(n.log) == 0 {
-		return 0, 0
-	}
-	last := n.log[len(n.log)-1]
-	return last.Index, last.Term
+	last := n.lastIndex()
+	return last, n.termAt(last)
 }
 
 // majority of the whole cluster, including this node
