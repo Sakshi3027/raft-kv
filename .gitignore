@@ -1,0 +1,17 @@
+# Binaries
+/bin/
+*.exe
+*.test
+
+# Coverage and profiles
+*.out
+*.prof
+
+# Node data directories created during local runs and tests
+/data/
+*.badger/
+
+# Editors and OS files
+.idea/
+.vscode/
+.DS_Store
