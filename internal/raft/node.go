@@ -48,8 +48,9 @@ func DefaultConfig(id string, peers []string) Config {
 }
 
 type Node struct {
-	mu  sync.Mutex
-	cfg Config
+	mu    sync.Mutex
+	cfg   Config
+	trans Transport
 
 	state       State
 	currentTerm uint64
@@ -58,13 +59,35 @@ type Node struct {
 
 	// log[i] holds the entry with index i+1, raft indexes start at 1
 	log []*raftpb.LogEntry
+
+	electionDeadline time.Time
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
-func NewNode(cfg Config) *Node {
+func NewNode(cfg Config, trans Transport) *Node {
 	return &Node{
-		cfg:   cfg,
-		state: Follower,
+		cfg:    cfg,
+		trans:  trans,
+		state:  Follower,
+		stopCh: make(chan struct{}),
 	}
+}
+
+func (n *Node) Start() {
+	n.mu.Lock()
+	n.resetElectionTimer()
+	n.mu.Unlock()
+
+	n.wg.Add(1)
+	go n.runElectionTimer()
+}
+
+func (n *Node) Stop() {
+	n.stopOnce.Do(func() { close(n.stopCh) })
+	n.wg.Wait()
 }
 
 // Status is a snapshot of the node, mostly for tests and metrics.
