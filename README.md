@@ -35,7 +35,7 @@ docs/              design notes
 ## todo
 
 - [x] protobuf + grpc
-- [ ] leader election
+- [x] leader election
 - [ ] log replication
 - [ ] kv state machine
 - [ ] client api + leader redirect
