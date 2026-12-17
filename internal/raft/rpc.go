@@ -38,3 +38,25 @@ func (n *Node) candidateLogUpToDate(lastTerm, lastIndex uint64) bool {
 	}
 	return lastIndex >= myIndex
 }
+
+// HandleAppendEntries for now only covers heartbeats, the log part
+// comes with replication.
+func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.AppendEntriesResponse {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if req.Term > n.currentTerm {
+		n.becomeFollower(req.Term)
+	}
+	resp := &raftpb.AppendEntriesResponse{Term: n.currentTerm}
+	if req.Term < n.currentTerm {
+		return resp
+	}
+
+	// valid leader for this term. if we were a candidate we lost.
+	n.becomeFollower(req.Term)
+	n.leaderID = req.LeaderId
+	n.resetElectionTimer()
+	resp.Success = true
+	return resp
+}

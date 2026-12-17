@@ -99,4 +99,9 @@ func (n *Node) startElection() {
 func (n *Node) becomeLeader() {
 	n.state = Leader
 	n.leaderID = n.cfg.ID
+	if n.stopped {
+		return
+	}
+	n.wg.Add(1)
+	go n.runHeartbeats(n.currentTerm)
 }

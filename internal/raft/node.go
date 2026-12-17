@@ -62,9 +62,9 @@ type Node struct {
 
 	electionDeadline time.Time
 
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
+	stopped bool
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
 }
 
 func NewNode(cfg Config, trans Transport) *Node {
@@ -86,7 +86,15 @@ func (n *Node) Start() {
 }
 
 func (n *Node) Stop() {
-	n.stopOnce.Do(func() { close(n.stopCh) })
+	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
+		return
+	}
+	// set under the lock so becomeLeader can't wg.Add after we start waiting
+	n.stopped = true
+	close(n.stopCh)
+	n.mu.Unlock()
 	n.wg.Wait()
 }
 
@@ -106,9 +114,12 @@ func (n *Node) Status() Status {
 
 // caller holds n.mu
 func (n *Node) becomeFollower(term uint64) {
+	if term > n.currentTerm {
+		n.currentTerm = term
+		n.votedFor = ""
+		n.leaderID = ""
+	}
 	n.state = Follower
-	n.currentTerm = term
-	n.votedFor = ""
 }
 
 func (n *Node) lastLogIndexAndTerm() (uint64, uint64) {
