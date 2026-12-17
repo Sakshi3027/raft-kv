@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean
+.PHONY: build test race vet fmt clean proto
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -18,3 +18,6 @@ fmt:
 
 clean:
 	rm -rf bin data
+
+proto:
+	./scripts/genproto.sh
