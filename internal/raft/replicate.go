@@ -77,9 +77,32 @@ func (n *Node) replicateTo(peer string, term uint64) {
 	}
 
 	// only back up if nobody else already moved nextIndex since we sent
-	if n.nextIndex[peer] == next && next > 1 {
-		n.nextIndex[peer] = next - 1
+	if n.nextIndex[peer] != next {
+		return
 	}
+	n.nextIndex[peer] = n.backtrack(resp, next)
+}
+
+// backtrack picks the next index to try after a rejection. instead of one
+// entry per round trip it skips a whole term using the follower's hint.
+func (n *Node) backtrack(resp *raftpb.AppendEntriesResponse, next uint64) uint64 {
+	if resp.ConflictTerm != 0 {
+		// if we have that term, resend from just after our last entry of it
+		for idx := n.lastIndex(); idx > 0; idx-- {
+			if t := n.termAt(idx); t == resp.ConflictTerm {
+				return idx + 1
+			} else if t < resp.ConflictTerm {
+				break
+			}
+		}
+	}
+	if resp.ConflictIndex > 0 && resp.ConflictIndex < next {
+		return resp.ConflictIndex
+	}
+	if next > 1 {
+		return next - 1
+	}
+	return 1
 }
 
 // advanceCommit moves commitIndex to the highest index stored on a majority.
