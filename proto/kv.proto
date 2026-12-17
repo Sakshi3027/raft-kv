@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package kv;
+
+option go_package = "github.com/Sakshi3027/raft-kv/proto/kvpb";
+
+// client facing api. every call goes through the leader, if you hit a
+// follower you get back NOT_LEADER and the leader's address to retry on.
+service KV {
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+}
+
+enum Status {
+  OK = 0;
+  NOT_LEADER = 1;
+  TIMEOUT = 2; // couldn't commit in time, safe to retry
+}
+
+message GetRequest {
+  string key = 1;
+}
+
+message GetResponse {
+  Status status = 1;
+  string leader_hint = 2;
+  bytes value = 3;
+  bool found = 4;
+}
+
+message PutRequest {
+  string key = 1;
+  bytes value = 2;
+}
+
+message PutResponse {
+  Status status = 1;
+  string leader_hint = 2;
+}
+
+message DeleteRequest {
+  string key = 1;
+}
+
+message DeleteResponse {
+  Status status = 1;
+  string leader_hint = 2;
+}
