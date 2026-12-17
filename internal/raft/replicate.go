@@ -17,6 +17,7 @@ func (n *Node) Propose(cmd []byte) (index, term uint64, isLeader bool) {
 	}
 	e := &raftpb.LogEntry{Index: n.lastIndex() + 1, Term: n.currentTerm, Command: cmd}
 	n.appendEntries(e)
+	n.advanceCommit() // matters for a single node cluster
 
 	// don't wait for the next heartbeat tick
 	for _, peer := range n.cfg.Peers {
@@ -71,11 +72,33 @@ func (n *Node) replicateTo(peer string, term uint64) {
 		if match+1 > n.nextIndex[peer] {
 			n.nextIndex[peer] = match + 1
 		}
+		n.advanceCommit()
 		return
 	}
 
 	// only back up if nobody else already moved nextIndex since we sent
 	if n.nextIndex[peer] == next && next > 1 {
 		n.nextIndex[peer] = next - 1
+	}
+}
+
+// advanceCommit moves commitIndex to the highest index stored on a majority.
+// only entries from our own term count directly (section 5.4.2, figure 8),
+// older ones get committed along with them.
+func (n *Node) advanceCommit() {
+	for idx := n.lastIndex(); idx > n.commitIndex; idx-- {
+		if n.termAt(idx) != n.currentTerm {
+			break // everything below is older too
+		}
+		count := 1 // us
+		for _, m := range n.matchIndex {
+			if m >= idx {
+				count++
+			}
+		}
+		if count >= n.quorum() {
+			n.commitIndex = idx
+			return
+		}
 	}
 }

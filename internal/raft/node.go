@@ -106,16 +106,25 @@ func (n *Node) Stop() {
 
 // Status is a snapshot of the node, mostly for tests and metrics.
 type Status struct {
-	ID     string
-	State  State
-	Term   uint64
-	Leader string
+	ID          string
+	State       State
+	Term        uint64
+	Leader      string
+	CommitIndex uint64
+	LastIndex   uint64
 }
 
 func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return Status{ID: n.cfg.ID, State: n.state, Term: n.currentTerm, Leader: n.leaderID}
+	return Status{
+		ID:          n.cfg.ID,
+		State:       n.state,
+		Term:        n.currentTerm,
+		Leader:      n.leaderID,
+		CommitIndex: n.commitIndex,
+		LastIndex:   n.lastIndex(),
+	}
 }
 
 // caller holds n.mu
