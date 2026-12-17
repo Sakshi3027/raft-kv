@@ -1,5 +1,7 @@
 # raft-kv
 
+[![ci](https://github.com/Sakshi3027/raft-kv/actions/workflows/ci.yml/badge.svg)](https://github.com/Sakshi3027/raft-kv/actions/workflows/ci.yml)
+
 a key-value store in go that stays consistent across nodes using raft.
 
 i'm building this to actually understand how consensus works instead of just reading the paper. the idea: run 3 or 5 nodes, one gets elected leader, every write has to reach a majority before it's acked, and the cluster should keep working when i kill nodes or cut the network.
@@ -32,7 +34,7 @@ docs/              design notes
 
 ## todo
 
-- [ ] protobuf + grpc
+- [x] protobuf + grpc
 - [ ] leader election
 - [ ] log replication
 - [ ] kv state machine
@@ -41,6 +43,19 @@ docs/              design notes
 - [ ] fault injection tests
 - [ ] docker compose + metrics
 - [ ] benchmarks + writeup
+
+## regenerating protos
+
+```
+make proto
+```
+
+needs `protoc` (or `pip install grpcio-tools`), plus:
+
+```
+go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+```
 
 ## refs
 
