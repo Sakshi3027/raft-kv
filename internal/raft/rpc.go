@@ -39,8 +39,8 @@ func (n *Node) candidateLogUpToDate(lastTerm, lastIndex uint64) bool {
 	return lastIndex >= myIndex
 }
 
-// HandleAppendEntries for now only covers heartbeats, the log part
-// comes with replication.
+// HandleAppendEntries is the follower side of replication (and heartbeats,
+// which are just AppendEntries with no entries).
 func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.AppendEntriesResponse {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -57,6 +57,43 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 	n.becomeFollower(req.Term)
 	n.leaderID = req.LeaderId
 	n.resetElectionTimer()
+
+	// our log has to contain prevLogIndex with the same term, otherwise
+	// tell the leader where to back up to
+	if req.PrevLogIndex > n.lastIndex() {
+		resp.ConflictIndex = n.lastIndex() + 1
+		return resp
+	}
+	if req.PrevLogIndex > 0 && n.termAt(req.PrevLogIndex) != req.PrevLogTerm {
+		ct := n.termAt(req.PrevLogIndex)
+		first := req.PrevLogIndex
+		for first > 1 && n.termAt(first-1) == ct {
+			first--
+		}
+		resp.ConflictTerm = ct
+		resp.ConflictIndex = first
+		return resp
+	}
+
+	// skip entries we already have, cut off at the first conflict. can't
+	// just truncate blindly, an old delayed request would erase newer entries.
+	for i, e := range req.Entries {
+		if e.Index > n.lastIndex() {
+			n.appendEntries(req.Entries[i:]...)
+			break
+		}
+		if n.termAt(e.Index) != e.Term {
+			n.truncateFrom(e.Index)
+			n.appendEntries(req.Entries[i:]...)
+			break
+		}
+	}
+
+	if req.LeaderCommit > n.commitIndex {
+		lastNew := req.PrevLogIndex + uint64(len(req.Entries))
+		n.commitIndex = min(req.LeaderCommit, lastNew)
+	}
+
 	resp.Success = true
 	return resp
 }

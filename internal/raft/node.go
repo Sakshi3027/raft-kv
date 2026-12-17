@@ -60,6 +60,8 @@ type Node struct {
 	// log[i] holds the entry with index i+1, raft indexes start at 1
 	log []*raftpb.LogEntry
 
+	commitIndex uint64 // highest index known to be on a majority
+
 	electionDeadline time.Time
 
 	stopped bool
