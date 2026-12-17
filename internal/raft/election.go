@@ -1,8 +1,11 @@
 package raft
 
 import (
+	"context"
 	"math/rand/v2"
 	"time"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 func (n *Node) randomElectionTimeout() time.Duration {
@@ -47,4 +50,53 @@ func (n *Node) startElection() {
 	n.votedFor = n.cfg.ID
 	n.leaderID = ""
 	n.resetElectionTimer()
+
+	term := n.currentTerm
+	lastIndex, lastTerm := n.lastLogIndexAndTerm()
+	req := &raftpb.RequestVoteRequest{
+		Term:         term,
+		CandidateId:  n.cfg.ID,
+		LastLogIndex: lastIndex,
+		LastLogTerm:  lastTerm,
+	}
+
+	votes := 1 // voted for ourselves
+	if votes >= n.quorum() {
+		n.becomeLeader() // single node cluster
+		return
+	}
+
+	for _, peer := range n.cfg.Peers {
+		go func(peer string) {
+			ctx, cancel := context.WithTimeout(context.Background(), n.cfg.ElectionTimeoutMin)
+			defer cancel()
+			resp, err := n.trans.RequestVote(ctx, peer, req)
+			if err != nil {
+				return
+			}
+
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			// we may have moved on (won, lost, or started another election)
+			if n.state != Candidate || n.currentTerm != term {
+				return
+			}
+			if resp.Term > n.currentTerm {
+				n.becomeFollower(resp.Term)
+				return
+			}
+			if resp.VoteGranted {
+				votes++
+				if votes >= n.quorum() {
+					n.becomeLeader()
+				}
+			}
+		}(peer)
+	}
+}
+
+// caller holds n.mu
+func (n *Node) becomeLeader() {
+	n.state = Leader
+	n.leaderID = n.cfg.ID
 }
