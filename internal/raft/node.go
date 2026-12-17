@@ -62,6 +62,10 @@ type Node struct {
 
 	commitIndex uint64 // highest index known to be on a majority
 
+	// leader only, reset on every election win
+	nextIndex  map[string]uint64 // next entry to send each peer
+	matchIndex map[string]uint64 // highest entry known to be on each peer
+
 	electionDeadline time.Time
 
 	stopped bool

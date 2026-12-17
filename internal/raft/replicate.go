@@ -1,0 +1,81 @@
+package raft
+
+import (
+	"context"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
+
+// Propose appends cmd to the leader's log. it returns right away, the
+// entry isn't committed until a majority has it.
+func (n *Node) Propose(cmd []byte) (index, term uint64, isLeader bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.state != Leader {
+		return 0, n.currentTerm, false
+	}
+	e := &raftpb.LogEntry{Index: n.lastIndex() + 1, Term: n.currentTerm, Command: cmd}
+	n.appendEntries(e)
+
+	// don't wait for the next heartbeat tick
+	for _, peer := range n.cfg.Peers {
+		go n.replicateTo(peer, n.currentTerm)
+	}
+	return e.Index, e.Term, true
+}
+
+// replicateTo sends whatever the peer is missing (or nothing, as a heartbeat)
+func (n *Node) replicateTo(peer string, term uint64) {
+	n.mu.Lock()
+	if n.state != Leader || n.currentTerm != term {
+		n.mu.Unlock()
+		return
+	}
+	next := n.nextIndex[peer]
+	prev := next - 1
+	req := &raftpb.AppendEntriesRequest{
+		Term:         term,
+		LeaderId:     n.cfg.ID,
+		PrevLogIndex: prev,
+		PrevLogTerm:  n.termAt(prev),
+		Entries:      n.entriesFrom(next),
+		LeaderCommit: n.commitIndex,
+	}
+	n.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), n.cfg.HeartbeatInterval)
+	defer cancel()
+	resp, err := n.trans.AppendEntries(ctx, peer, req)
+	if err != nil {
+		return
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if resp.Term > n.currentTerm {
+		n.becomeFollower(resp.Term)
+		n.resetElectionTimer()
+		return
+	}
+	if n.state != Leader || n.currentTerm != term {
+		return
+	}
+
+	if resp.Success {
+		// responses can come back out of order, never move backwards
+		match := prev + uint64(len(req.Entries))
+		if match > n.matchIndex[peer] {
+			n.matchIndex[peer] = match
+		}
+		if match+1 > n.nextIndex[peer] {
+			n.nextIndex[peer] = match + 1
+		}
+		return
+	}
+
+	// only back up if nobody else already moved nextIndex since we sent
+	if n.nextIndex[peer] == next && next > 1 {
+		n.nextIndex[peer] = next - 1
+	}
+}

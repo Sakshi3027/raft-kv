@@ -99,6 +99,13 @@ func (n *Node) startElection() {
 func (n *Node) becomeLeader() {
 	n.state = Leader
 	n.leaderID = n.cfg.ID
+
+	// start optimistic, back up on rejections
+	n.nextIndex = make(map[string]uint64, len(n.cfg.Peers))
+	n.matchIndex = make(map[string]uint64, len(n.cfg.Peers))
+	for _, p := range n.cfg.Peers {
+		n.nextIndex[p] = n.lastIndex() + 1
+	}
 	if n.stopped {
 		return
 	}
