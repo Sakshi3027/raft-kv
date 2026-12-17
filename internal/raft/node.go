@@ -1,0 +1,102 @@
+// Package raft implements leader election, log replication and commit.
+package raft
+
+import (
+	"sync"
+	"time"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
+
+type State int
+
+const (
+	Follower State = iota
+	Candidate
+	Leader
+)
+
+func (s State) String() string {
+	switch s {
+	case Follower:
+		return "follower"
+	case Candidate:
+		return "candidate"
+	case Leader:
+		return "leader"
+	}
+	return "unknown"
+}
+
+type Config struct {
+	ID    string
+	Peers []string // ids of the other nodes, not including ID
+
+	ElectionTimeoutMin time.Duration
+	ElectionTimeoutMax time.Duration
+	HeartbeatInterval  time.Duration
+}
+
+func DefaultConfig(id string, peers []string) Config {
+	return Config{
+		ID:                 id,
+		Peers:              peers,
+		ElectionTimeoutMin: 150 * time.Millisecond,
+		ElectionTimeoutMax: 300 * time.Millisecond,
+		HeartbeatInterval:  50 * time.Millisecond,
+	}
+}
+
+type Node struct {
+	mu  sync.Mutex
+	cfg Config
+
+	state       State
+	currentTerm uint64
+	votedFor    string // "" = haven't voted this term
+	leaderID    string
+
+	// log[i] holds the entry with index i+1, raft indexes start at 1
+	log []*raftpb.LogEntry
+}
+
+func NewNode(cfg Config) *Node {
+	return &Node{
+		cfg:   cfg,
+		state: Follower,
+	}
+}
+
+// Status is a snapshot of the node, mostly for tests and metrics.
+type Status struct {
+	ID     string
+	State  State
+	Term   uint64
+	Leader string
+}
+
+func (n *Node) Status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return Status{ID: n.cfg.ID, State: n.state, Term: n.currentTerm, Leader: n.leaderID}
+}
+
+// caller holds n.mu
+func (n *Node) becomeFollower(term uint64) {
+	n.state = Follower
+	n.currentTerm = term
+	n.votedFor = ""
+}
+
+func (n *Node) lastLogIndexAndTerm() (uint64, uint64) {
+	if len(n.log) == 0 {
+		return 0, 0
+	}
+	last := n.log[len(n.log)-1]
+	return last.Index, last.Term
+}
+
+// majority of the whole cluster, including this node
+func (n *Node) quorum() int {
+	return (len(n.cfg.Peers)+1)/2 + 1
+}
