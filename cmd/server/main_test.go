@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"log/slog"
+	"strings"
+	"testing"
+)
 
 func TestParsePeers(t *testing.T) {
 	r, c, err := parsePeers("n2=a:7002=a:8002, n3=b:7003=b:8003")
@@ -12,5 +16,15 @@ func TestParsePeers(t *testing.T) {
 	}
 	if _, _, err := parsePeers("n2=a:7002"); err == nil {
 		t.Fatal("expected error for missing client addr")
+	}
+}
+
+func TestLocalhostAdvertiseWithRemotePeers(t *testing.T) {
+	err := run(slog.New(slog.DiscardHandler), options{
+		id: "n1", raftAddr: ":0", clientAddr: ":0", advertise: "localhost:8001", advertiseRaft: "localhost:7000",
+		peers: "n2=10.0.0.2:7000=10.0.0.2:8000",
+	})
+	if err == nil || !strings.Contains(err.Error(), "-advertise-raft") {
+		t.Fatalf("want an -advertise-raft error, got %v", err)
 	}
 }

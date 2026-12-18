@@ -84,6 +84,16 @@ func run(log *slog.Logger, o options) error {
 		return err
 	}
 	clientAddrs[id] = o.advertise
+	// our own raft address ends up in the replicated config the first time
+	// membership changes. if it says localhost while peers live elsewhere,
+	// every other node would dial itself when it tries to reach us.
+	if isLoopback(o.advertiseRaft) {
+		for p, addr := range raftAddrs {
+			if !isLoopback(addr) {
+				return fmt.Errorf("-advertise-raft is %s but peer %s is at %s, set -advertise-raft to an address the peers can reach", o.advertiseRaft, p, addr)
+			}
+		}
+	}
 	var peerIDs []string
 	members := []*raftpb.Member{{Id: id, RaftAddr: o.advertiseRaft, ClientAddr: o.advertise}}
 	for p := range raftAddrs {
@@ -213,6 +223,18 @@ func parsePeers(s string) (raftAddrs, clientAddrs map[string]string, err error) 
 }
 
 // ":8001" isn't something a client can dial from elsewhere, use localhost
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func advertiseAddr(addr string) string {
 	if strings.HasPrefix(addr, ":") {
 		return "localhost" + addr

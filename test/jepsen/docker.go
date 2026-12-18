@@ -58,7 +58,8 @@ func Up(t *testing.T, o Options) *Cluster {
 				peers = append(peers, fmt.Sprintf("%s=%s:7000=localhost:%d", p, c.ip[p], c.port[p]))
 			}
 		}
-		cmd := []string{"-id", id, "-advertise-client", fmt.Sprintf("localhost:%d", c.port[id]),
+		cmd := []string{"-id", id, "-advertise-raft", c.ip[id] + ":7000",
+			"-advertise-client", fmt.Sprintf("localhost:%d", c.port[id]),
 			"-peers", strings.Join(peers, ",")}
 		if o.LeaseReads {
 			cmd = append(cmd, "-lease-reads")

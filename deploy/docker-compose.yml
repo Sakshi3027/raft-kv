@@ -14,21 +14,21 @@ x-node: &node
 services:
   n1:
     <<: *node
-    command: ["-id", "n1", "-advertise-client", "localhost:8001",
+    command: ["-id", "n1", "-advertise-raft", "n1:7000", "-advertise-client", "localhost:8001",
               "-peers", "n2=n2:7000=localhost:8002,n3=n3:7000=localhost:8003"]
     ports: ["8001:8000", "9101:9000"]
     volumes: ["n1-data:/data"]
 
   n2:
     <<: *node
-    command: ["-id", "n2", "-advertise-client", "localhost:8002",
+    command: ["-id", "n2", "-advertise-raft", "n2:7000", "-advertise-client", "localhost:8002",
               "-peers", "n1=n1:7000=localhost:8001,n3=n3:7000=localhost:8003"]
     ports: ["8002:8000", "9102:9000"]
     volumes: ["n2-data:/data"]
 
   n3:
     <<: *node
-    command: ["-id", "n3", "-advertise-client", "localhost:8003",
+    command: ["-id", "n3", "-advertise-raft", "n3:7000", "-advertise-client", "localhost:8003",
               "-peers", "n1=n1:7000=localhost:8001,n2=n2:7000=localhost:8002"]
     ports: ["8003:8000", "9103:9000"]
     volumes: ["n3-data:/data"]
