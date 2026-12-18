@@ -3,8 +3,10 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 type testNode struct {
@@ -45,6 +48,21 @@ func (n *testNode) kill() {
 	}
 }
 
+// listenOn grabs a port a killed node just let go of
+func listenOn(t *testing.T, addr string) net.Listener {
+	t.Helper()
+	var err error
+	for i := 0; i < 50; i++ {
+		var l net.Listener
+		if l, err = net.Listen("tcp", addr); err == nil {
+			return l
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal(err)
+	return nil
+}
+
 func listen(t *testing.T) net.Listener {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -68,67 +86,105 @@ func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) 
 	raftAddrs := map[string]string{}
 	clientAddrs := map[string]string{}
 	var addrs []string
+	// with a data dir, a second start reuses the same addresses, like a real
+	// restart. they're part of the replicated config, see docs/design.md.
+	saved := map[string][2]string{}
+	addrFile := filepath.Join(dir, "addrs.json")
+	if dir != "" {
+		if b, err := os.ReadFile(addrFile); err == nil {
+			json.Unmarshal(b, &saved)
+		}
+	}
 	for i := range ids {
 		id := fmt.Sprintf("n%d", i+1)
 		ids[i] = id
-		raftLis[id], kvLis[id] = listen(t), listen(t)
+		if a, ok := saved[id]; ok {
+			raftLis[id], kvLis[id] = listenOn(t, a[0]), listenOn(t, a[1])
+		} else {
+			raftLis[id], kvLis[id] = listen(t), listen(t)
+		}
 		raftAddrs[id] = raftLis[id].Addr().String()
 		clientAddrs[id] = kvLis[id].Addr().String()
+		saved[id] = [2]string{raftAddrs[id], clientAddrs[id]}
 		addrs = append(addrs, clientAddrs[id])
+	}
+	if dir != "" {
+		b, _ := json.Marshal(saved)
+		os.WriteFile(addrFile, b, 0o644)
 	}
 
 	var nodes []*testNode
 	for _, id := range ids {
-		peers := map[string]string{}
-		var peerIDs []string
-		for _, p := range ids {
-			if p != id {
-				peers[p] = raftAddrs[p]
-				peerIDs = append(peerIDs, p)
-			}
-		}
-		raftDir, kvDir := "", ""
-		if dir != "" {
-			raftDir, kvDir = filepath.Join(dir, id, "raft"), filepath.Join(dir, id, "kv")
-		}
-		rs, err := storage.Open(raftDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		store, err := kv.Open(kvDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		store.Reset() // same as cmd/server, rebuilt from snapshot + log
-		trans := transport.NewClient(peers)
-		cfg := raft.DefaultConfig(id, peerIDs)
-		cfg.Storage = rs
-		node := raft.NewNode(cfg, trans)
-		fsm := kv.NewFSM(store)
-		fsm.EnableSnapshots(node, 10)
-		ctx, stopFSM := context.WithCancel(context.Background())
-		fsmDone := make(chan struct{})
-		go func() {
-			fsm.Run(ctx, node.ApplyCh())
-			close(fsmDone)
-		}()
-		cancel := func() { stopFSM(); <-fsmDone }
-
-		raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
-		transport.RegisterRaft(raftSrv, node)
-		kvpb.RegisterKVServer(kvSrv, server.New(node, fsm, clientAddrs))
-		go raftSrv.Serve(raftLis[id])
-		go kvSrv.Serve(kvLis[id])
-
-		tn := &testNode{id: id, node: node, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel,
-			closers: []func(){trans.Close, func() { store.Close() }, func() { rs.Close() }}}
-		nodes = append(nodes, tn)
-		t.Cleanup(tn.kill)
+		nodes = append(nodes, startNode(t, id, ids, raftAddrs, clientAddrs, raftLis[id], kvLis[id], dir, false))
 	}
 	for _, n := range nodes {
 		n.node.Start()
 	}
 	return nodes, addrs
+}
+
+// startNode wires up one node the same way cmd/server does. join=true
+// starts it empty, waiting to be added.
+func startNode(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map[string]string,
+	raftL, kvL net.Listener, dir string, join bool) *testNode {
+	t.Helper()
+	peers := map[string]string{}
+	var peerIDs []string
+	members := []*raftpb.Member{{Id: id, RaftAddr: raftAddrs[id], ClientAddr: clientAddrs[id]}}
+	for _, p := range ids {
+		if p != id {
+			peers[p] = raftAddrs[p]
+			peerIDs = append(peerIDs, p)
+			members = append(members, &raftpb.Member{Id: p, RaftAddr: raftAddrs[p], ClientAddr: clientAddrs[p]})
+		}
+	}
+	raftDir, kvDir := "", ""
+	if dir != "" {
+		raftDir, kvDir = filepath.Join(dir, id, "raft"), filepath.Join(dir, id, "kv")
+	}
+	rs, err := storage.Open(raftDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := kv.Open(kvDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Reset() // same as cmd/server, rebuilt from snapshot + log
+	trans := transport.NewClient(peers)
+	cfg := raft.DefaultConfig(id, peerIDs)
+	cfg.Storage = rs
+	cfg.Members = members
+	cfg.Join = join
+	var srv *server.Server
+	cfg.OnMembership = func(ms []*raftpb.Member) {
+		trans.SetPeers(ms, id)
+		if srv != nil {
+			srv.SetMembers(ms)
+		}
+	}
+	node := raft.NewNode(cfg, trans)
+	fsm := kv.NewFSM(store)
+	fsm.EnableSnapshots(node, 10)
+	ctx, stopFSM := context.WithCancel(context.Background())
+	fsmDone := make(chan struct{})
+	go func() {
+		fsm.Run(ctx, node.ApplyCh())
+		close(fsmDone)
+	}()
+	cancel := func() { stopFSM(); <-fsmDone }
+
+	raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
+	transport.RegisterRaft(raftSrv, node)
+	srv = server.New(node, fsm, clientAddrs)
+	kvpb.RegisterKVServer(kvSrv, srv)
+	go raftSrv.Serve(raftL)
+	go kvSrv.Serve(kvL)
+
+	tn := &testNode{id: id, node: node, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel,
+		closers: []func(){trans.Close, func() { store.Close() }, func() { rs.Close() }}}
+	t.Cleanup(tn.kill)
+	return tn
 }
 
 func leader(t *testing.T, nodes []*testNode) *testNode {
