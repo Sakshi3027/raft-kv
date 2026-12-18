@@ -82,6 +82,7 @@ func startReplicasSnap(t *testing.T, size int, snapEvery uint64) ([]replica, *ne
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	var fsmWG sync.WaitGroup
 	var reps []replica
 	for _, id := range ids {
 		var peers []string
@@ -97,7 +98,11 @@ func startReplicasSnap(t *testing.T, size int, snapEvery uint64) ([]replica, *ne
 		}
 		fsm := NewFSM(store)
 		fsm.EnableSnapshots(node, snapEvery)
-		go fsm.Run(ctx, node.ApplyCh())
+		fsmWG.Add(1)
+		go func() {
+			defer fsmWG.Done()
+			fsm.Run(ctx, node.ApplyCh())
+		}()
 		nw.nodes[id] = node
 		reps = append(reps, replica{node, fsm})
 	}
@@ -106,6 +111,7 @@ func startReplicasSnap(t *testing.T, size int, snapEvery uint64) ([]replica, *ne
 	}
 	t.Cleanup(func() {
 		cancel()
+		fsmWG.Wait()
 		for _, r := range reps {
 			r.node.Stop()
 			r.fsm.Store().Close()

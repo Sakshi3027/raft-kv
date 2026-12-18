@@ -113,7 +113,11 @@ func (c *Cluster) start(id string) {
 	fsm := kv.NewFSM(store)
 	fsm.EnableSnapshots(rn, c.SnapEvery)
 	ctx, cancel := context.WithCancel(context.Background())
-	go fsm.Run(ctx, rn.ApplyCh())
+	fsmDone := make(chan struct{})
+	go func() {
+		fsm.Run(ctx, rn.ApplyCh())
+		close(fsmDone)
+	}()
 
 	raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
 	transport.RegisterRaft(raftSrv, rn)
@@ -133,7 +137,7 @@ func (c *Cluster) start(id string) {
 	c.nodes[id] = &node{
 		raft:    rn,
 		servers: []*grpc.Server{raftSrv, kvSrv},
-		cancel:  cancel,
+		cancel:  func() { cancel(); <-fsmDone }, // don't close the store under the fsm
 		closers: []func(){grpcTrans.Close, func() { store.Close() }, func() { rs.Close() }},
 	}
 	c.mu.Unlock()

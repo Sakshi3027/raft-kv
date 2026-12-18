@@ -106,8 +106,13 @@ func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) 
 		node := raft.NewNode(cfg, trans)
 		fsm := kv.NewFSM(store)
 		fsm.EnableSnapshots(node, 10)
-		ctx, cancel := context.WithCancel(context.Background())
-		go fsm.Run(ctx, node.ApplyCh())
+		ctx, stopFSM := context.WithCancel(context.Background())
+		fsmDone := make(chan struct{})
+		go func() {
+			fsm.Run(ctx, node.ApplyCh())
+			close(fsmDone)
+		}()
+		cancel := func() { stopFSM(); <-fsmDone }
 
 		raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
 		transport.RegisterRaft(raftSrv, node)

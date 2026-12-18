@@ -90,7 +90,10 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, 
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	fsmDone := make(chan struct{})
+	defer func() { stop(); <-fsmDone }() // runs before store.Close
 	go func() {
+		defer close(fsmDone)
 		if err := fsm.Run(ctx, node.ApplyCh()); err != nil {
 			log.Error("state machine stopped", "err", err)
 			stop()
