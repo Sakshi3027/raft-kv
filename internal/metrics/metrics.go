@@ -4,6 +4,7 @@ package metrics
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,12 +17,13 @@ import (
 type Metrics struct {
 	Registry *prometheus.Registry
 
-	term        prometheus.Gauge
-	isLeader    prometheus.Gauge
-	commitIndex prometheus.Gauge
-	lastIndex   prometheus.Gauge
-	snapIndex   prometheus.Gauge
-	elections   prometheus.Counter
+	// raft metrics carry a group label, one series per raft group
+	term        *prometheus.GaugeVec
+	isLeader    *prometheus.GaugeVec
+	commitIndex *prometheus.GaugeVec
+	lastIndex   *prometheus.GaugeVec
+	snapIndex   *prometheus.GaugeVec
+	elections   *prometheus.CounterVec
 
 	Requests *prometheus.CounterVec   // op, status
 	Latency  *prometheus.HistogramVec // op
@@ -29,8 +31,8 @@ type Metrics struct {
 
 func New(nodeID string) *Metrics {
 	labels := prometheus.Labels{"node": nodeID}
-	g := func(name, help string) prometheus.Gauge {
-		return prometheus.NewGauge(prometheus.GaugeOpts{Name: name, Help: help, ConstLabels: labels})
+	g := func(name, help string) *prometheus.GaugeVec {
+		return prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help, ConstLabels: labels}, []string{"group"})
 	}
 	m := &Metrics{
 		Registry:    prometheus.NewRegistry(),
@@ -39,9 +41,9 @@ func New(nodeID string) *Metrics {
 		commitIndex: g("raft_commit_index", "highest committed log index"),
 		lastIndex:   g("raft_last_index", "last index in the log"),
 		snapIndex:   g("raft_snapshot_index", "last index covered by the snapshot"),
-		elections: prometheus.NewCounter(prometheus.CounterOpts{
+		elections: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "raft_term_changes_total", Help: "times this node moved to a new term", ConstLabels: labels,
-		}),
+		}, []string{"group"}),
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kv_requests_total", Help: "client requests by op and status", ConstLabels: labels,
 		}, []string{"op", "status"}),
@@ -69,6 +71,15 @@ func (m *Metrics) Observe(op, status string, d time.Duration) {
 // Watch samples node status until ctx is done. raft state changes a lot
 // less often than requests, polling is simpler than hooks inside raft.
 func (m *Metrics) Watch(ctx context.Context, node *raft.Node, every time.Duration) {
+	m.WatchGroup(ctx, 0, node, every)
+}
+
+// WatchGroup is Watch for one of several raft groups in this process
+func (m *Metrics) WatchGroup(ctx context.Context, group int, node *raft.Node, every time.Duration) {
+	l := strconv.Itoa(group)
+	term, isLeader := m.term.WithLabelValues(l), m.isLeader.WithLabelValues(l)
+	commitIndex, lastIndex, snapIndex := m.commitIndex.WithLabelValues(l), m.lastIndex.WithLabelValues(l), m.snapIndex.WithLabelValues(l)
+	elections := m.elections.WithLabelValues(l)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	var lastTerm uint64
@@ -76,19 +87,19 @@ func (m *Metrics) Watch(ctx context.Context, node *raft.Node, every time.Duratio
 		s := node.Status()
 		if s.Term > lastTerm {
 			if lastTerm != 0 {
-				m.elections.Add(float64(s.Term - lastTerm))
+				elections.Add(float64(s.Term - lastTerm))
 			}
 			lastTerm = s.Term
 		}
-		m.term.Set(float64(s.Term))
+		term.Set(float64(s.Term))
 		if s.State == raft.Leader {
-			m.isLeader.Set(1)
+			isLeader.Set(1)
 		} else {
-			m.isLeader.Set(0)
+			isLeader.Set(0)
 		}
-		m.commitIndex.Set(float64(s.CommitIndex))
-		m.lastIndex.Set(float64(s.LastIndex))
-		m.snapIndex.Set(float64(s.SnapIndex))
+		commitIndex.Set(float64(s.CommitIndex))
+		lastIndex.Set(float64(s.LastIndex))
+		snapIndex.Set(float64(s.SnapIndex))
 
 		select {
 		case <-ctx.Done():

@@ -34,7 +34,7 @@ func TestMetricsEndpoint(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		out := string(body)
-		if strings.Contains(out, `raft_is_leader{node="n1"} 1`) {
+		if strings.Contains(out, `raft_is_leader{group="0",node="n1"} 1`) {
 			for _, want := range []string{"raft_term", "raft_commit_index", `kv_requests_total{node="n1",op="put",status="ok"} 1`, "kv_request_duration_seconds_bucket"} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("missing %s in:\n%s", want, out)
