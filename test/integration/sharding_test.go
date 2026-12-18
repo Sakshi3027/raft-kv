@@ -15,7 +15,7 @@ import (
 // node that leads the most groups loses nothing.
 func TestShardedCluster(t *testing.T) {
 	const shards, keys = 4, 200
-	nodes, addrs := startSharded(t, 3, t.TempDir(), shards)
+	nodes, addrs := startSharded(t, 3, t.TempDir(), shards, 0)
 	c := client.New(addrs)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -77,5 +77,41 @@ func TestShardedCluster(t *testing.T) {
 	}
 	if err := c.Put(ctx, "after", []byte("kill")); err != nil {
 		t.Fatalf("write after kill: %v", err)
+	}
+}
+
+// 6 nodes, 6 groups of 3: every node hosts half the groups. a client talking
+// to a node that doesn't host a key's group gets sent to one that does.
+func TestPlacedGroups(t *testing.T) {
+	const shards, keys = 6, 120
+	nodes, addrs := startSharded(t, 6, "", shards, 3)
+	for _, n := range nodes {
+		hosted := 0
+		for _, g := range n.groups {
+			if g != nil {
+				hosted++
+			}
+		}
+		if hosted != 3 {
+			t.Fatalf("%s hosts %d groups, want 3", n.id, hosted)
+		}
+	}
+
+	// a client that only knows one node still reaches every group
+	c := client.New(addrs[:1])
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for i := 0; i < keys; i++ {
+		k := fmt.Sprintf("k%d", i)
+		if err := c.Put(ctx, k, []byte(k)); err != nil {
+			t.Fatalf("put %s: %v", k, err)
+		}
+	}
+	for i := 0; i < keys; i++ {
+		k := fmt.Sprintf("k%d", i)
+		if v, _, err := c.Get(ctx, k); err != nil || string(v) != k {
+			t.Fatalf("get %s = %q %v", k, v, err)
+		}
 	}
 }

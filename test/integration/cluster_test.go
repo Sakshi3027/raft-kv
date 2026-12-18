@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/internal/server"
+	"github.com/Sakshi3027/raft-kv/internal/shard"
 	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
@@ -43,7 +45,9 @@ func (n *testNode) kill() {
 	n.kvSrv.Stop()
 	n.raftSrv.Stop()
 	for _, g := range n.groups {
-		g.Stop()
+		if g != nil {
+			g.Stop()
+		}
 	}
 	n.cancel()
 	for _, c := range n.closers {
@@ -83,11 +87,12 @@ func startCluster(t *testing.T, size int) ([]*testNode, []string) {
 // startClusterIn keeps each node's data under dir/<id>, "" = in memory
 func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) {
 	t.Helper()
-	return startSharded(t, size, dir, 1)
+	return startSharded(t, size, dir, 1, 0)
 }
 
 // startSharded runs shards raft groups on every node, like -shards
-func startSharded(t *testing.T, size int, dir string, shards int) ([]*testNode, []string) {
+// replicas > 0 places each group on that many nodes, like -replicas
+func startSharded(t *testing.T, size int, dir string, shards, replicas int) ([]*testNode, []string) {
 	t.Helper()
 	ids := make([]string, size)
 	raftLis := map[string]net.Listener{}
@@ -124,11 +129,13 @@ func startSharded(t *testing.T, size int, dir string, shards int) ([]*testNode, 
 
 	var nodes []*testNode
 	for _, id := range ids {
-		nodes = append(nodes, startGroups(t, id, ids, raftAddrs, clientAddrs, raftLis[id], kvLis[id], dir, false, shards))
+		nodes = append(nodes, startGroups(t, id, ids, raftAddrs, clientAddrs, raftLis[id], kvLis[id], dir, false, shards, replicas))
 	}
 	for _, n := range nodes {
 		for _, g := range n.groups {
-			g.Start()
+			if g != nil {
+				g.Start()
+			}
 		}
 	}
 	return nodes, addrs
@@ -139,11 +146,11 @@ func startSharded(t *testing.T, size int, dir string, shards int) ([]*testNode, 
 func startNode(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map[string]string,
 	raftL, kvL net.Listener, dir string, join bool) *testNode {
 	t.Helper()
-	return startGroups(t, id, ids, raftAddrs, clientAddrs, raftL, kvL, dir, join, 1)
+	return startGroups(t, id, ids, raftAddrs, clientAddrs, raftL, kvL, dir, join, 1, 0)
 }
 
 func startGroups(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map[string]string,
-	raftL, kvL net.Listener, dir string, join bool, shards int) *testNode {
+	raftL, kvL net.Listener, dir string, join bool, shards, replicas int) *testNode {
 	t.Helper()
 	peers := map[string]string{}
 	var peerIDs []string
@@ -162,6 +169,22 @@ func startGroups(t *testing.T, id string, ids []string, raftAddrs, clientAddrs m
 	var cancels []func()
 	closers := []func(){trans.Close}
 	for g := 0; g < shards; g++ {
+		owners := shard.Place(ids, g, replicas)
+		if !slices.Contains(owners, id) {
+			nodes = append(nodes, nil)
+			groups = append(groups, server.Group{Owners: owners})
+			continue
+		}
+		var gPeers []string
+		var gMembers []*raftpb.Member
+		for _, m := range members {
+			if slices.Contains(owners, m.Id) {
+				gMembers = append(gMembers, m)
+				if m.Id != id {
+					gPeers = append(gPeers, m.Id)
+				}
+			}
+		}
 		raftDir, kvDir := "", ""
 		if dir != "" {
 			sub := filepath.Join(dir, id)
@@ -179,10 +202,10 @@ func startGroups(t *testing.T, id string, ids []string, raftAddrs, clientAddrs m
 			t.Fatal(err)
 		}
 		store.Reset() // same as cmd/server, rebuilt from snapshot + log
-		cfg := raft.DefaultConfig(id, peerIDs)
+		cfg := raft.DefaultConfig(id, gPeers)
 		cfg.Group = uint32(g)
 		cfg.Storage = rs
-		cfg.Members = members
+		cfg.Members = gMembers
 		cfg.Join = join
 		cfg.OnMembership = func(ms []*raftpb.Member) {
 			trans.SetGroupPeers(uint32(g), ms, id)
