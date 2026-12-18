@@ -46,13 +46,27 @@ func (n *Node) load() error {
 	if err != nil {
 		return fmt.Errorf("load state: %w", err)
 	}
+	snapIndex, snapTerm, snapData, err := s.LoadSnapshot()
+	if err != nil {
+		return fmt.Errorf("load snapshot: %w", err)
+	}
 	log, err := s.LoadLog()
 	if err != nil {
 		return fmt.Errorf("load log: %w", err)
 	}
+	for len(log) > 0 && log[0].Index <= snapIndex {
+		log = log[1:] // crashed between saving a snapshot and compacting
+	}
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.currentTerm, n.votedFor = term, vote
 	n.log = log
+	if snapIndex > 0 {
+		n.snapIndex, n.snapTerm, n.snapData = snapIndex, snapTerm, snapData
+		// the snapshot only ever holds committed entries
+		n.commitIndex, n.lastApplied = snapIndex, snapIndex
+		n.pendingSnap = snapData
+	}
 	return nil
 }

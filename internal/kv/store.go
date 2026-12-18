@@ -57,3 +57,27 @@ func (s *Store) Delete(key string) error {
 		return txn.Delete([]byte(key))
 	})
 }
+
+// Each calls fn for every key in order
+func (s *Store) Each(fn func(key string, value []byte) error) error {
+	return s.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badger.DefaultIteratorOptions)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			item := it.Item()
+			v, err := item.ValueCopy(nil)
+			if err != nil {
+				return err
+			}
+			if err := fn(string(item.Key()), v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Reset deletes everything
+func (s *Store) Reset() error {
+	return s.db.DropAll()
+}

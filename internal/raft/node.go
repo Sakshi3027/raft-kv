@@ -59,8 +59,13 @@ type Node struct {
 	votedFor    string // "" = haven't voted this term
 	leaderID    string
 
-	// log[i] holds the entry with index i+1, raft indexes start at 1
+	// entries after the snapshot, see log.go
 	log []*raftpb.LogEntry
+
+	snapIndex   uint64 // last index covered by the snapshot
+	snapTerm    uint64
+	snapData    []byte // kept around so the leader can send it to slow followers
+	pendingSnap []byte // snapshot the state machine hasn't loaded yet
 
 	commitIndex uint64 // highest index known to be on a majority
 	lastApplied uint64 // highest index handed to applyCh
@@ -128,6 +133,7 @@ type Status struct {
 	Leader      string
 	CommitIndex uint64
 	LastIndex   uint64
+	SnapIndex   uint64
 }
 
 func (n *Node) Status() Status {
@@ -140,6 +146,7 @@ func (n *Node) Status() Status {
 		Leader:      n.leaderID,
 		CommitIndex: n.commitIndex,
 		LastIndex:   n.lastIndex(),
+		SnapIndex:   n.snapIndex,
 	}
 }
 

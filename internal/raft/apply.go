@@ -1,10 +1,13 @@
 package raft
 
-// ApplyMsg is a committed entry handed to the state machine.
+// ApplyMsg is a committed entry handed to the state machine. if Snapshot
+// is set it's a whole snapshot instead, and the state machine should
+// replace its state with it.
 type ApplyMsg struct {
-	Index   uint64
-	Term    uint64
-	Command []byte
+	Index    uint64
+	Term     uint64
+	Command  []byte
+	Snapshot []byte
 }
 
 // ApplyCh delivers committed entries in log order. it has to be drained,
@@ -28,12 +31,23 @@ func (n *Node) runApplier() {
 	defer n.wg.Done()
 	for {
 		n.mu.Lock()
-		for n.lastApplied >= n.commitIndex && !n.stopped {
+		for n.pendingSnap == nil && n.lastApplied >= n.commitIndex && !n.stopped {
 			n.applyCond.Wait()
 		}
 		if n.stopped {
 			n.mu.Unlock()
 			return
+		}
+		if n.pendingSnap != nil {
+			m := ApplyMsg{Index: n.snapIndex, Term: n.snapTerm, Snapshot: n.pendingSnap}
+			n.pendingSnap = nil
+			n.mu.Unlock()
+			select {
+			case n.applyCh <- m:
+			case <-n.stopCh:
+				return
+			}
+			continue
 		}
 		var batch []ApplyMsg
 		for idx := n.lastApplied + 1; idx <= n.commitIndex; idx++ {

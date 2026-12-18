@@ -539,6 +539,111 @@ func (x *Command) GetSeq() uint64 {
 	return 0
 }
 
+// full copy of the state machine, used for raft snapshots
+type Snapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pairs         []*Snapshot_Pair       `protobuf:"bytes,1,rep,name=pairs,proto3" json:"pairs,omitempty"`
+	LastSeq       map[string]uint64      `protobuf:"bytes,2,rep,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // dedup table has to survive too
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Snapshot) Reset() {
+	*x = Snapshot{}
+	mi := &file_kv_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Snapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Snapshot) ProtoMessage() {}
+
+func (x *Snapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
+func (*Snapshot) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *Snapshot) GetPairs() []*Snapshot_Pair {
+	if x != nil {
+		return x.Pairs
+	}
+	return nil
+}
+
+func (x *Snapshot) GetLastSeq() map[string]uint64 {
+	if x != nil {
+		return x.LastSeq
+	}
+	return nil
+}
+
+type Snapshot_Pair struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	Value         []byte                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Snapshot_Pair) Reset() {
+	*x = Snapshot_Pair{}
+	mi := &file_kv_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Snapshot_Pair) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Snapshot_Pair) ProtoMessage() {}
+
+func (x *Snapshot_Pair) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Snapshot_Pair.ProtoReflect.Descriptor instead.
+func (*Snapshot_Pair) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{7, 0}
+}
+
+func (x *Snapshot_Pair) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *Snapshot_Pair) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
 var File_kv_proto protoreflect.FileDescriptor
 
 const file_kv_proto_rawDesc = "" +
@@ -583,7 +688,16 @@ const file_kv_proto_rawDesc = "" +
 	"\x02Op\x12\a\n" +
 	"\x03PUT\x10\x00\x12\n" +
 	"\n" +
-	"\x06DELETE\x10\x01*-\n" +
+	"\x06DELETE\x10\x01\"\xd5\x01\n" +
+	"\bSnapshot\x12'\n" +
+	"\x05pairs\x18\x01 \x03(\v2\x11.kv.Snapshot.PairR\x05pairs\x124\n" +
+	"\blast_seq\x18\x02 \x03(\v2\x19.kv.Snapshot.LastSeqEntryR\alastSeq\x1a.\n" +
+	"\x04Pair\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value\x1a:\n" +
+	"\fLastSeqEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01*-\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -607,7 +721,7 @@ func file_kv_proto_rawDescGZIP() []byte {
 }
 
 var file_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_kv_proto_goTypes = []any{
 	(Status)(0),            // 0: kv.Status
 	(Command_Op)(0),        // 1: kv.Command.Op
@@ -618,23 +732,28 @@ var file_kv_proto_goTypes = []any{
 	(*DeleteRequest)(nil),  // 6: kv.DeleteRequest
 	(*DeleteResponse)(nil), // 7: kv.DeleteResponse
 	(*Command)(nil),        // 8: kv.Command
+	(*Snapshot)(nil),       // 9: kv.Snapshot
+	(*Snapshot_Pair)(nil),  // 10: kv.Snapshot.Pair
+	nil,                    // 11: kv.Snapshot.LastSeqEntry
 }
 var file_kv_proto_depIdxs = []int32{
-	0, // 0: kv.GetResponse.status:type_name -> kv.Status
-	0, // 1: kv.PutResponse.status:type_name -> kv.Status
-	0, // 2: kv.DeleteResponse.status:type_name -> kv.Status
-	1, // 3: kv.Command.op:type_name -> kv.Command.Op
-	2, // 4: kv.KV.Get:input_type -> kv.GetRequest
-	4, // 5: kv.KV.Put:input_type -> kv.PutRequest
-	6, // 6: kv.KV.Delete:input_type -> kv.DeleteRequest
-	3, // 7: kv.KV.Get:output_type -> kv.GetResponse
-	5, // 8: kv.KV.Put:output_type -> kv.PutResponse
-	7, // 9: kv.KV.Delete:output_type -> kv.DeleteResponse
-	7, // [7:10] is the sub-list for method output_type
-	4, // [4:7] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	0,  // 0: kv.GetResponse.status:type_name -> kv.Status
+	0,  // 1: kv.PutResponse.status:type_name -> kv.Status
+	0,  // 2: kv.DeleteResponse.status:type_name -> kv.Status
+	1,  // 3: kv.Command.op:type_name -> kv.Command.Op
+	10, // 4: kv.Snapshot.pairs:type_name -> kv.Snapshot.Pair
+	11, // 5: kv.Snapshot.last_seq:type_name -> kv.Snapshot.LastSeqEntry
+	2,  // 6: kv.KV.Get:input_type -> kv.GetRequest
+	4,  // 7: kv.KV.Put:input_type -> kv.PutRequest
+	6,  // 8: kv.KV.Delete:input_type -> kv.DeleteRequest
+	3,  // 9: kv.KV.Get:output_type -> kv.GetResponse
+	5,  // 10: kv.KV.Put:output_type -> kv.PutResponse
+	7,  // 11: kv.KV.Delete:output_type -> kv.DeleteResponse
+	9,  // [9:12] is the sub-list for method output_type
+	6,  // [6:9] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_kv_proto_init() }
@@ -648,7 +767,7 @@ func file_kv_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kv_proto_rawDesc), len(file_kv_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   7,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -66,3 +66,13 @@ message Command {
   string client_id = 4;
   uint64 seq = 5;
 }
+
+// full copy of the state machine, used for raft snapshots
+message Snapshot {
+  message Pair {
+    string key = 1;
+    bytes value = 2;
+  }
+  repeated Pair pairs = 1;
+  map<string, uint64> last_seq = 2; // dedup table has to survive too
+}

@@ -17,6 +17,11 @@ type FSM struct {
 	lastApplied uint64
 	lastSeq     map[string]uint64        // client id -> highest seq applied
 	waiters     map[uint64][]chan uint64 // index -> who's waiting, gets the term
+
+	// only touched by the apply loop
+	snapper   Snapshotter
+	snapEvery uint64
+	lastSnap  uint64
 }
 
 func NewFSM(store *Store) *FSM {
@@ -44,6 +49,16 @@ func (f *FSM) Run(ctx context.Context, applyCh <-chan raft.ApplyMsg) error {
 }
 
 func (f *FSM) apply(m raft.ApplyMsg) error {
+	if m.Snapshot != nil {
+		if m.Index <= f.LastApplied() {
+			return nil
+		}
+		return f.restore(m.Index, m.Snapshot)
+	}
+	if m.Index <= f.LastApplied() {
+		return nil // already covered by a snapshot we loaded
+	}
+
 	if len(m.Command) > 0 {
 		cmd, err := DecodeCommand(m.Command)
 		if err != nil {
@@ -69,7 +84,7 @@ func (f *FSM) apply(m raft.ApplyMsg) error {
 	}
 	delete(f.waiters, m.Index)
 	f.mu.Unlock()
-	return nil
+	return f.maybeSnapshot(m.Index)
 }
 
 // a client retrying after a timeout can get the same command into the log
@@ -90,7 +105,8 @@ func (f *FSM) isDuplicate(cmd *kvpb.Command) bool {
 // WaitApplied blocks until index has been applied and returns the term of
 // the entry that ended up there. the caller compares it to the term it got
 // from Propose: if they differ, a different leader's entry won that slot.
-// if index was already applied before we started waiting, term is 0.
+// term is 0 if index was already applied before we started waiting, or it
+// got covered by a snapshot.
 func (f *FSM) WaitApplied(ctx context.Context, index uint64) (uint64, error) {
 	f.mu.Lock()
 	if f.lastApplied >= index {
