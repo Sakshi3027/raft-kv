@@ -25,7 +25,8 @@ import (
 
 type testNode struct {
 	id      string
-	node    *raft.Node
+	node    *raft.Node   // group 0
+	groups  []*raft.Node // every group, same as node when there's one
 	raftSrv *grpc.Server
 	kvSrv   *grpc.Server
 	cancel  context.CancelFunc
@@ -41,7 +42,9 @@ func (n *testNode) kill() {
 	n.stopped = true
 	n.kvSrv.Stop()
 	n.raftSrv.Stop()
-	n.node.Stop()
+	for _, g := range n.groups {
+		g.Stop()
+	}
 	n.cancel()
 	for _, c := range n.closers {
 		c()
@@ -80,6 +83,12 @@ func startCluster(t *testing.T, size int) ([]*testNode, []string) {
 // startClusterIn keeps each node's data under dir/<id>, "" = in memory
 func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) {
 	t.Helper()
+	return startSharded(t, size, dir, 1)
+}
+
+// startSharded runs shards raft groups on every node, like -shards
+func startSharded(t *testing.T, size int, dir string, shards int) ([]*testNode, []string) {
+	t.Helper()
 	ids := make([]string, size)
 	raftLis := map[string]net.Listener{}
 	kvLis := map[string]net.Listener{}
@@ -115,10 +124,12 @@ func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) 
 
 	var nodes []*testNode
 	for _, id := range ids {
-		nodes = append(nodes, startNode(t, id, ids, raftAddrs, clientAddrs, raftLis[id], kvLis[id], dir, false))
+		nodes = append(nodes, startGroups(t, id, ids, raftAddrs, clientAddrs, raftLis[id], kvLis[id], dir, false, shards))
 	}
 	for _, n := range nodes {
-		n.node.Start()
+		for _, g := range n.groups {
+			g.Start()
+		}
 	}
 	return nodes, addrs
 }
@@ -127,6 +138,12 @@ func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) 
 // starts it empty, waiting to be added.
 func startNode(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map[string]string,
 	raftL, kvL net.Listener, dir string, join bool) *testNode {
+	t.Helper()
+	return startGroups(t, id, ids, raftAddrs, clientAddrs, raftL, kvL, dir, join, 1)
+}
+
+func startGroups(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map[string]string,
+	raftL, kvL net.Listener, dir string, join bool, shards int) *testNode {
 	t.Helper()
 	peers := map[string]string{}
 	var peerIDs []string
@@ -138,51 +155,69 @@ func startNode(t *testing.T, id string, ids []string, raftAddrs, clientAddrs map
 			members = append(members, &raftpb.Member{Id: p, RaftAddr: raftAddrs[p], ClientAddr: clientAddrs[p]})
 		}
 	}
-	raftDir, kvDir := "", ""
-	if dir != "" {
-		raftDir, kvDir = filepath.Join(dir, id, "raft"), filepath.Join(dir, id, "kv")
-	}
-	rs, err := storage.Open(raftDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := kv.Open(kvDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.Reset() // same as cmd/server, rebuilt from snapshot + log
 	trans := transport.NewClient(peers)
-	cfg := raft.DefaultConfig(id, peerIDs)
-	cfg.Storage = rs
-	cfg.Members = members
-	cfg.Join = join
 	var srv *server.Server
-	cfg.OnMembership = func(ms []*raftpb.Member) {
-		trans.SetPeers(ms, id)
-		if srv != nil {
-			srv.SetMembers(ms)
+	var groups []server.Group
+	var nodes []*raft.Node
+	var cancels []func()
+	closers := []func(){trans.Close}
+	for g := 0; g < shards; g++ {
+		raftDir, kvDir := "", ""
+		if dir != "" {
+			sub := filepath.Join(dir, id)
+			if shards > 1 {
+				sub = filepath.Join(sub, fmt.Sprintf("group-%d", g))
+			}
+			raftDir, kvDir = filepath.Join(sub, "raft"), filepath.Join(sub, "kv")
 		}
+		rs, err := storage.Open(raftDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := kv.Open(kvDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.Reset() // same as cmd/server, rebuilt from snapshot + log
+		cfg := raft.DefaultConfig(id, peerIDs)
+		cfg.Group = uint32(g)
+		cfg.Storage = rs
+		cfg.Members = members
+		cfg.Join = join
+		cfg.OnMembership = func(ms []*raftpb.Member) {
+			trans.SetGroupPeers(uint32(g), ms, id)
+			if srv != nil {
+				srv.SetMembers(ms)
+			}
+		}
+		node := raft.NewNode(cfg, trans)
+		fsm := kv.NewFSM(store)
+		fsm.EnableSnapshots(node, 10)
+		ctx, stopFSM := context.WithCancel(context.Background())
+		fsmDone := make(chan struct{})
+		go func() {
+			fsm.Run(ctx, node.ApplyCh())
+			close(fsmDone)
+		}()
+		cancels = append(cancels, func() { stopFSM(); <-fsmDone })
+		closers = append(closers, func() { store.Close() }, func() { rs.Close() })
+		nodes = append(nodes, node)
+		groups = append(groups, server.Group{Node: node, FSM: fsm})
 	}
-	node := raft.NewNode(cfg, trans)
-	fsm := kv.NewFSM(store)
-	fsm.EnableSnapshots(node, 10)
-	ctx, stopFSM := context.WithCancel(context.Background())
-	fsmDone := make(chan struct{})
-	go func() {
-		fsm.Run(ctx, node.ApplyCh())
-		close(fsmDone)
-	}()
-	cancel := func() { stopFSM(); <-fsmDone }
 
 	raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
-	transport.RegisterRaft(raftSrv, node)
-	srv = server.New(node, fsm, clientAddrs)
+	transport.RegisterRaft(raftSrv, nodes...)
+	srv = server.NewSharded(groups, clientAddrs)
 	kvpb.RegisterKVServer(kvSrv, srv)
 	go raftSrv.Serve(raftL)
 	go kvSrv.Serve(kvL)
 
-	tn := &testNode{id: id, node: node, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel,
-		closers: []func(){trans.Close, func() { store.Close() }, func() { rs.Close() }}}
+	cancel := func() {
+		for _, c := range cancels {
+			c()
+		}
+	}
+	tn := &testNode{id: id, node: nodes[0], groups: nodes, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel, closers: closers}
 	t.Cleanup(tn.kill)
 	return tn
 }
