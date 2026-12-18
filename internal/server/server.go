@@ -29,7 +29,11 @@ type Server struct {
 }
 
 func New(node *raft.Node, fsm *kv.FSM, clientAddrs map[string]string) *Server {
-	return &Server{node: node, fsm: fsm, clientAddrs: clientAddrs, timeout: 2 * time.Second}
+	hints := make(map[string]string, len(clientAddrs)) // ours, SetMembers writes to it
+	for id, addr := range clientAddrs {
+		hints[id] = addr
+	}
+	return &Server{node: node, fsm: fsm, clientAddrs: hints, timeout: 2 * time.Second}
 }
 
 func (s *Server) WithMetrics(m *metrics.Metrics) *Server {
