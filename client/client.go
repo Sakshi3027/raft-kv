@@ -22,6 +22,10 @@ type Client struct {
 	addrs []string
 	id    string // random, used with seq so retried writes apply once
 
+	// how long to wait on one node before trying another. a leader that got
+	// partitioned off just hangs on writes, so this is what gets us unstuck.
+	AttemptTimeout time.Duration
+
 	mu     sync.Mutex
 	leader string
 	seq    uint64
@@ -31,7 +35,12 @@ type Client struct {
 func New(addrs []string) *Client {
 	b := make([]byte, 8)
 	rand.Read(b)
-	return &Client{addrs: addrs, id: hex.EncodeToString(b), conns: map[string]*grpc.ClientConn{}}
+	return &Client{
+		addrs:          addrs,
+		id:             hex.EncodeToString(b),
+		AttemptTimeout: time.Second,
+		conns:          map[string]*grpc.ClientConn{},
+	}
 }
 
 func (c *Client) Close() {
@@ -90,11 +99,11 @@ func (c *Client) do(ctx context.Context, call func(context.Context, kvpb.KVClien
 				if err != nil {
 					break
 				}
-				rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				rctx, cancel := context.WithTimeout(ctx, c.AttemptTimeout)
 				st, hint, err := call(rctx, cl)
 				cancel()
 				if err != nil {
-					break // node down, try the next one
+					break // node down or stuck, try the next one
 				}
 				switch st {
 				case kvpb.Status_OK:
