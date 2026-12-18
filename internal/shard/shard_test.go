@@ -24,3 +24,30 @@ func TestSpread(t *testing.T) {
 		t.Fatal("one group should always be group 0")
 	}
 }
+
+func TestPlace(t *testing.T) {
+	ids := []string{"n3", "n1", "n6", "n2", "n5", "n4"}
+	hosted := map[string]int{}
+	for g := 0; g < 6; g++ {
+		ms := Place(ids, g, 3)
+		if len(ms) != 3 {
+			t.Fatalf("group %d on %v, want 3 nodes", g, ms)
+		}
+		seen := map[string]bool{}
+		for _, m := range ms {
+			if seen[m] {
+				t.Fatalf("group %d placed twice on %s", g, m)
+			}
+			seen[m] = true
+			hosted[m]++
+		}
+	}
+	for _, id := range ids {
+		if hosted[id] != 3 {
+			t.Fatalf("uneven placement: %v", hosted)
+		}
+	}
+	if got := Place(ids, 2, 0); len(got) != 6 {
+		t.Fatalf("replicas 0 should mean everywhere, got %v", got)
+	}
+}
