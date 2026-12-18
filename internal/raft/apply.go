@@ -1,5 +1,7 @@
 package raft
 
+import "github.com/Sakshi3027/raft-kv/proto/raftpb"
+
 // ApplyMsg is a committed entry handed to the state machine. if Snapshot
 // is set it's a whole snapshot instead, and the state machine should
 // replace its state with it.
@@ -52,7 +54,11 @@ func (n *Node) runApplier() {
 		var batch []ApplyMsg
 		for idx := n.lastApplied + 1; idx <= n.commitIndex; idx++ {
 			e := n.entryAt(idx)
-			batch = append(batch, ApplyMsg{Index: e.Index, Term: e.Term, Command: e.Command})
+			m := ApplyMsg{Index: e.Index, Term: e.Term, Command: e.Command}
+			if e.Type == raftpb.EntryType_CONFIG {
+				m.Command = nil // raft's business, the state machine just skips the index
+			}
+			batch = append(batch, m)
 		}
 		n.lastApplied = n.commitIndex
 		n.mu.Unlock()

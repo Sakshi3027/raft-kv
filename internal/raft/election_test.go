@@ -29,7 +29,7 @@ var errUnreachable = errors.New("unreachable")
 func (m *memNet) target(from, to string) (*Node, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.down[from] || m.down[to] {
+	if m.down[from] || m.down[to] || m.nodes[to] == nil {
 		return nil, errUnreachable
 	}
 	return m.nodes[to], nil
