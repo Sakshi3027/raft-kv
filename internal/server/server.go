@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -17,10 +18,13 @@ import (
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
-// Group is one raft group and the state machine it drives
+// Group is one raft group and the state machine it drives. with placement
+// (-replicas) a node only hosts some groups: for the rest Node is nil and
+// Owners says who to send the client to.
 type Group struct {
-	Node *raft.Node
-	FSM  *kv.FSM
+	Node   *raft.Node
+	FSM    *kv.FSM
+	Owners []string // node ids hosting this group, only needed when Node is nil
 }
 
 type Server struct {
@@ -66,6 +70,16 @@ func (s *Server) record(op string, start time.Time, st kvpb.Status, err error) {
 }
 
 func (s *Server) leaderHint(g Group) string {
+	if g.Node == nil { // not ours, point at a node that has it
+		s.hintsMu.Lock()
+		defer s.hintsMu.Unlock()
+		for _, i := range rand.Perm(len(g.Owners)) {
+			if addr := s.clientAddrs[g.Owners[i]]; addr != "" {
+				return addr
+			}
+		}
+		return ""
+	}
 	leader := g.Node.Status().Leader
 	s.hintsMu.Lock()
 	defer s.hintsMu.Unlock()
@@ -119,6 +133,9 @@ func (s *Server) hintIf(g Group, st kvpb.Status) string {
 
 // write proposes cmd and waits for it to be applied
 func (s *Server) write(ctx context.Context, g Group, cmd *kvpb.Command) (kvpb.Status, error) {
+	if g.Node == nil {
+		return kvpb.Status_NOT_LEADER, nil
+	}
 	b, err := kv.EncodeCommand(cmd)
 	if err != nil {
 		return 0, err
@@ -160,6 +177,9 @@ func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (resp *kvpb.GetR
 	defer cancel()
 
 	g := s.groupFor(req.Key)
+	if g.Node == nil {
+		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint(g)}, nil
+	}
 	var readIndex uint64
 	if req.AllowFollower {
 		readIndex, err = g.Node.FollowerReadIndex(ctx)

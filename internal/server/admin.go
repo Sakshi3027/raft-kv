@@ -17,7 +17,11 @@ func (s *Server) group(id uint32) (Group, *kvpb.MembershipResponse) {
 		return Group{}, &kvpb.MembershipResponse{Status: kvpb.Status_OK, Shards: uint32(len(s.groups)),
 			Error: fmt.Sprintf("no group %d, the cluster has %d", id, len(s.groups))}
 	}
-	return s.groups[id], nil
+	g := s.groups[id]
+	if g.Node == nil { // hosted elsewhere
+		return g, &kvpb.MembershipResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint(g), Shards: uint32(len(s.groups))}
+	}
+	return g, nil
 }
 
 func (s *Server) AddNode(ctx context.Context, req *kvpb.AddNodeRequest) (*kvpb.MembershipResponse, error) {

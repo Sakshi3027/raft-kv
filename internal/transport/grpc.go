@@ -153,7 +153,7 @@ func RegisterRaft(s *grpc.Server, nodes ...*raft.Node) {
 }
 
 func (s *Server) node(group uint32) (*raft.Node, error) {
-	if int(group) >= len(s.nodes) {
+	if int(group) >= len(s.nodes) || s.nodes[group] == nil {
 		return nil, status.Errorf(codes.NotFound, "no raft group %d here", group)
 	}
 	return s.nodes[group], nil
