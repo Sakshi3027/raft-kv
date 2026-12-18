@@ -72,6 +72,20 @@ every node serves `/metrics` (and `/healthz`). in docker that's localhost:9101-9
 
 some queries worth graphing: `raft_is_leader`, `raft_term`, `sum by (op) (rate(kv_requests_total{status="ok"}[10s]))`, and `histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{op="put"}[10s])))`.
 
+real prometheus, compose cluster under load. the leader container gets `docker kill`ed and started again 30s later: one leader change, throughput dips for a moment and recovers.
+
+![prometheus](docs/images/metrics.png)
+
+![raw metrics](docs/images/metrics-curl.png)
+
+### the bug the graphs found
+
+the first time I ran that exact test, `raft_term` jumped from 2 to 18 when the old leader came back, and leadership flipped twice. nothing in the tests had caught it. what happened: the restarted node couldn't hear the leader yet (grpc was still backing off on the reconnect), so it kept timing out and starting elections, each one with a higher term. when its vote requests finally landed, the healthy leader saw the higher term and stepped down.
+
+fix was pre-vote (raft thesis 9.6): before bumping its term a node asks "would you vote for me?", and anyone who heard from a leader recently says no. plus a shorter grpc reconnect backoff between peers. there's a test for it now (`TestRejoinDoesNotDisrupt`), which fails without pre-vote.
+
+![before and after pre-vote](docs/images/prevote-before-after.png)
+
 ## failure testing
 
 `test/fault` runs real nodes (raft + kv + grpc + badger on disk) in one process, with a fake network in between that can drop, delay and partition raft messages. nodes can be killed and restarted from their data dir.
