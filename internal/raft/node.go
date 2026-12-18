@@ -35,6 +35,7 @@ type Config struct {
 	ElectionTimeoutMin time.Duration
 	ElectionTimeoutMax time.Duration
 	HeartbeatInterval  time.Duration
+	MaxBatch           int // max entries per AppendEntries, 0 = no limit
 
 	Storage Storage // nil = nothing survives a restart
 }
@@ -46,6 +47,7 @@ func DefaultConfig(id string, peers []string) Config {
 		ElectionTimeoutMin: 150 * time.Millisecond,
 		ElectionTimeoutMax: 300 * time.Millisecond,
 		HeartbeatInterval:  50 * time.Millisecond,
+		MaxBatch:           512,
 	}
 }
 
@@ -76,6 +78,7 @@ type Node struct {
 	// leader only, reset on every election win
 	nextIndex  map[string]uint64 // next entry to send each peer
 	matchIndex map[string]uint64 // highest entry known to be on each peer
+	kicks      map[string]chan struct{}
 
 	electionDeadline  time.Time
 	lastLeaderContact time.Time // last valid AppendEntries/InstallSnapshot, for pre-vote

@@ -19,10 +19,7 @@ func (n *Node) Propose(cmd []byte) (index, term uint64, isLeader bool) {
 	n.appendEntries(e)
 	n.advanceCommit() // matters for a single node cluster
 
-	// don't wait for the next heartbeat tick
-	for _, peer := range n.cfg.Peers {
-		go n.replicateTo(peer, n.currentTerm)
-	}
+	n.kickReplicators() // don't wait for the next heartbeat tick
 	return e.Index, e.Term, true
 }
 
@@ -46,7 +43,7 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 		LeaderId:     n.cfg.ID,
 		PrevLogIndex: prev,
 		PrevLogTerm:  n.termAt(prev),
-		Entries:      n.entriesFrom(next),
+		Entries:      n.batchFrom(next),
 		LeaderCommit: n.commitIndex,
 	}
 	n.mu.Unlock()
@@ -141,4 +138,14 @@ func (n *Node) CommittedTerm(index uint64) (uint64, bool) {
 		return 0, false
 	}
 	return n.termAt(index), true
+}
+
+// batchFrom is entriesFrom capped at MaxBatch, so one slow follower that's
+// far behind doesn't get a giant message
+func (n *Node) batchFrom(next uint64) []*raftpb.LogEntry {
+	entries := n.entriesFrom(next)
+	if max := n.cfg.MaxBatch; max > 0 && len(entries) > max {
+		entries = entries[:max]
+	}
+	return entries
 }

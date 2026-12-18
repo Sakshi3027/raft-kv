@@ -120,6 +120,11 @@ func (n *Node) becomeLeader() {
 	if n.stopped {
 		return
 	}
-	n.wg.Add(1)
-	go n.runHeartbeats(n.currentTerm)
+	n.kicks = make(map[string]chan struct{}, len(n.cfg.Peers))
+	for _, p := range n.cfg.Peers {
+		kick := make(chan struct{}, 1)
+		n.kicks[p] = kick
+		n.wg.Add(1)
+		go n.runReplicator(p, n.currentTerm, kick)
+	}
 }
