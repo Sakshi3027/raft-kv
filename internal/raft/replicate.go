@@ -26,12 +26,13 @@ func (n *Node) Propose(cmd []byte) (index, term uint64, isLeader bool) {
 	return e.Index, e.Term, true
 }
 
-// replicateTo sends whatever the peer is missing (or nothing, as a heartbeat)
-func (n *Node) replicateTo(peer string, term uint64) {
+// replicateTo sends whatever the peer is missing (or nothing, as a heartbeat).
+// returns true if the peer answered and still accepts us as leader for term.
+func (n *Node) replicateTo(peer string, term uint64) bool {
 	n.mu.Lock()
 	if n.state != Leader || n.currentTerm != term {
 		n.mu.Unlock()
-		return
+		return false
 	}
 	next := n.nextIndex[peer]
 	prev := next - 1
@@ -49,7 +50,7 @@ func (n *Node) replicateTo(peer string, term uint64) {
 	defer cancel()
 	resp, err := n.trans.AppendEntries(ctx, peer, req)
 	if err != nil {
-		return
+		return false
 	}
 
 	n.mu.Lock()
@@ -57,10 +58,10 @@ func (n *Node) replicateTo(peer string, term uint64) {
 	if resp.Term > n.currentTerm {
 		n.becomeFollower(resp.Term)
 		n.resetElectionTimer()
-		return
+		return false
 	}
 	if n.state != Leader || n.currentTerm != term {
-		return
+		return false
 	}
 
 	if resp.Success {
@@ -73,14 +74,14 @@ func (n *Node) replicateTo(peer string, term uint64) {
 			n.nextIndex[peer] = match + 1
 		}
 		n.advanceCommit()
-		return
+		return true
 	}
 
 	// only back up if nobody else already moved nextIndex since we sent
-	if n.nextIndex[peer] != next {
-		return
+	if n.nextIndex[peer] == next {
+		n.nextIndex[peer] = n.backtrack(resp, next)
 	}
-	n.nextIndex[peer] = n.backtrack(resp, next)
+	return true // log didn't match but it still answered to us as leader
 }
 
 // backtrack picks the next index to try after a rejection. instead of one

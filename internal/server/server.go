@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/Sakshi3027/raft-kv/internal/kv"
@@ -81,4 +82,28 @@ func (s *Server) write(ctx context.Context, cmd *kvpb.Command) (kvpb.Status, err
 		return kvpb.Status_TIMEOUT, nil
 	}
 	return kvpb.Status_OK, nil
+}
+
+// Get doesn't go through the log. ReadIndex confirms we're still leader,
+// then we wait until the store has caught up to that point and read it.
+func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	readIndex, err := s.node.ReadIndex(ctx)
+	if errors.Is(err, raft.ErrNotLeader) {
+		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint()}, nil
+	}
+	if err != nil {
+		return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
+	}
+	if _, err := s.fsm.WaitApplied(ctx, readIndex); err != nil {
+		return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
+	}
+
+	value, found, err := s.fsm.Store().Get(req.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &kvpb.GetResponse{Status: kvpb.Status_OK, Value: value, Found: found}, nil
 }

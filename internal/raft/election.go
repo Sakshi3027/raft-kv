@@ -106,6 +106,11 @@ func (n *Node) becomeLeader() {
 	for _, p := range n.cfg.Peers {
 		n.nextIndex[p] = n.lastIndex() + 1
 	}
+
+	// empty entry for our term. we can't know what's committed from earlier
+	// terms until something from our own term commits (section 8)
+	n.appendEntries(&raftpb.LogEntry{Index: n.lastIndex() + 1, Term: n.currentTerm})
+	n.advanceCommit()
 	if n.stopped {
 		return
 	}

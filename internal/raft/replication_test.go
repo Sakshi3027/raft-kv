@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -175,5 +176,42 @@ func TestStaleLeaderEntriesOverwritten(t *testing.T) {
 		if bytes.HasPrefix(cmd, []byte("lost-")) {
 			t.Fatalf("old leader still has %q", cmd)
 		}
+	}
+}
+
+func TestReadIndex(t *testing.T) {
+	c := newCluster(t, 3)
+	idx := c.propose("x")
+	c.waitCommitted(idx, 3)
+
+	l := c.checkOneLeader()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ri, err := c.node(l.ID).ReadIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ri < idx {
+		t.Fatalf("read index %d is behind committed write %d", ri, idx)
+	}
+
+	for _, id := range allIDs(c) {
+		if id != l.ID {
+			if _, err := c.node(id).ReadIndex(ctx); err != ErrNotLeader {
+				t.Fatalf("follower %s: got %v, want ErrNotLeader", id, err)
+			}
+		}
+	}
+
+	// cut the leader off, it still thinks it's leader but must not serve reads
+	for _, id := range allIDs(c) {
+		if id != l.ID {
+			c.disconnect(id)
+		}
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel2()
+	if _, err := c.node(l.ID).ReadIndex(short); err == nil {
+		t.Fatal("isolated leader served a read")
 	}
 }
