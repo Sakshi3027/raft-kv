@@ -592,6 +592,266 @@ func (x *Snapshot) GetLastSeq() map[string]uint64 {
 	return nil
 }
 
+type NodeInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	RaftAddr      string                 `protobuf:"bytes,2,opt,name=raft_addr,json=raftAddr,proto3" json:"raft_addr,omitempty"`
+	ClientAddr    string                 `protobuf:"bytes,3,opt,name=client_addr,json=clientAddr,proto3" json:"client_addr,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeInfo) Reset() {
+	*x = NodeInfo{}
+	mi := &file_kv_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeInfo) ProtoMessage() {}
+
+func (x *NodeInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeInfo.ProtoReflect.Descriptor instead.
+func (*NodeInfo) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *NodeInfo) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *NodeInfo) GetRaftAddr() string {
+	if x != nil {
+		return x.RaftAddr
+	}
+	return ""
+}
+
+func (x *NodeInfo) GetClientAddr() string {
+	if x != nil {
+		return x.ClientAddr
+	}
+	return ""
+}
+
+type AddNodeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Node          *NodeInfo              `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddNodeRequest) Reset() {
+	*x = AddNodeRequest{}
+	mi := &file_kv_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddNodeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddNodeRequest) ProtoMessage() {}
+
+func (x *AddNodeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddNodeRequest.ProtoReflect.Descriptor instead.
+func (*AddNodeRequest) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AddNodeRequest) GetNode() *NodeInfo {
+	if x != nil {
+		return x.Node
+	}
+	return nil
+}
+
+type RemoveNodeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemoveNodeRequest) Reset() {
+	*x = RemoveNodeRequest{}
+	mi := &file_kv_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveNodeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveNodeRequest) ProtoMessage() {}
+
+func (x *RemoveNodeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveNodeRequest.ProtoReflect.Descriptor instead.
+func (*RemoveNodeRequest) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RemoveNodeRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type MembersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MembersRequest) Reset() {
+	*x = MembersRequest{}
+	mi := &file_kv_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MembersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MembersRequest) ProtoMessage() {}
+
+func (x *MembersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MembersRequest.ProtoReflect.Descriptor instead.
+func (*MembersRequest) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{11}
+}
+
+type MembershipResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        Status                 `protobuf:"varint,1,opt,name=status,proto3,enum=kv.Status" json:"status,omitempty"`
+	LeaderHint    string                 `protobuf:"bytes,2,opt,name=leader_hint,json=leaderHint,proto3" json:"leader_hint,omitempty"`
+	Nodes         []*NodeInfo            `protobuf:"bytes,3,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	Leader        string                 `protobuf:"bytes,4,opt,name=leader,proto3" json:"leader,omitempty"`
+	Error         string                 `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"` // e.g. another change still in progress
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MembershipResponse) Reset() {
+	*x = MembershipResponse{}
+	mi := &file_kv_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MembershipResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MembershipResponse) ProtoMessage() {}
+
+func (x *MembershipResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MembershipResponse.ProtoReflect.Descriptor instead.
+func (*MembershipResponse) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *MembershipResponse) GetStatus() Status {
+	if x != nil {
+		return x.Status
+	}
+	return Status_OK
+}
+
+func (x *MembershipResponse) GetLeaderHint() string {
+	if x != nil {
+		return x.LeaderHint
+	}
+	return ""
+}
+
+func (x *MembershipResponse) GetNodes() []*NodeInfo {
+	if x != nil {
+		return x.Nodes
+	}
+	return nil
+}
+
+func (x *MembershipResponse) GetLeader() string {
+	if x != nil {
+		return x.Leader
+	}
+	return ""
+}
+
+func (x *MembershipResponse) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 type Snapshot_Pair struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
@@ -602,7 +862,7 @@ type Snapshot_Pair struct {
 
 func (x *Snapshot_Pair) Reset() {
 	*x = Snapshot_Pair{}
-	mi := &file_kv_proto_msgTypes[8]
+	mi := &file_kv_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -614,7 +874,7 @@ func (x *Snapshot_Pair) String() string {
 func (*Snapshot_Pair) ProtoMessage() {}
 
 func (x *Snapshot_Pair) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_proto_msgTypes[8]
+	mi := &file_kv_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -697,16 +957,38 @@ const file_kv_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\fR\x05value\x1a:\n" +
 	"\fLastSeqEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01*-\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"X\n" +
+	"\bNodeInfo\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
+	"\traft_addr\x18\x02 \x01(\tR\braftAddr\x12\x1f\n" +
+	"\vclient_addr\x18\x03 \x01(\tR\n" +
+	"clientAddr\"2\n" +
+	"\x0eAddNodeRequest\x12 \n" +
+	"\x04node\x18\x01 \x01(\v2\f.kv.NodeInfoR\x04node\"#\n" +
+	"\x11RemoveNodeRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x10\n" +
+	"\x0eMembersRequest\"\xab\x01\n" +
+	"\x12MembershipResponse\x12\"\n" +
+	"\x06status\x18\x01 \x01(\x0e2\n" +
+	".kv.StatusR\x06status\x12\x1f\n" +
+	"\vleader_hint\x18\x02 \x01(\tR\n" +
+	"leaderHint\x12\"\n" +
+	"\x05nodes\x18\x03 \x03(\v2\f.kv.NodeInfoR\x05nodes\x12\x16\n" +
+	"\x06leader\x18\x04 \x01(\tR\x06leader\x12\x14\n" +
+	"\x05error\x18\x05 \x01(\tR\x05error*-\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\x0e\n" +
 	"\n" +
 	"NOT_LEADER\x10\x01\x12\v\n" +
-	"\aTIMEOUT\x10\x022\x85\x01\n" +
+	"\aTIMEOUT\x10\x022\xb0\x02\n" +
 	"\x02KV\x12&\n" +
 	"\x03Get\x12\x0e.kv.GetRequest\x1a\x0f.kv.GetResponse\x12&\n" +
 	"\x03Put\x12\x0e.kv.PutRequest\x1a\x0f.kv.PutResponse\x12/\n" +
-	"\x06Delete\x12\x11.kv.DeleteRequest\x1a\x12.kv.DeleteResponseB*Z(github.com/Sakshi3027/raft-kv/proto/kvpbb\x06proto3"
+	"\x06Delete\x12\x11.kv.DeleteRequest\x1a\x12.kv.DeleteResponse\x125\n" +
+	"\aAddNode\x12\x12.kv.AddNodeRequest\x1a\x16.kv.MembershipResponse\x12;\n" +
+	"\n" +
+	"RemoveNode\x12\x15.kv.RemoveNodeRequest\x1a\x16.kv.MembershipResponse\x125\n" +
+	"\aMembers\x12\x12.kv.MembersRequest\x1a\x16.kv.MembershipResponseB*Z(github.com/Sakshi3027/raft-kv/proto/kvpbb\x06proto3"
 
 var (
 	file_kv_proto_rawDescOnce sync.Once
@@ -721,39 +1003,53 @@ func file_kv_proto_rawDescGZIP() []byte {
 }
 
 var file_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_kv_proto_goTypes = []any{
-	(Status)(0),            // 0: kv.Status
-	(Command_Op)(0),        // 1: kv.Command.Op
-	(*GetRequest)(nil),     // 2: kv.GetRequest
-	(*GetResponse)(nil),    // 3: kv.GetResponse
-	(*PutRequest)(nil),     // 4: kv.PutRequest
-	(*PutResponse)(nil),    // 5: kv.PutResponse
-	(*DeleteRequest)(nil),  // 6: kv.DeleteRequest
-	(*DeleteResponse)(nil), // 7: kv.DeleteResponse
-	(*Command)(nil),        // 8: kv.Command
-	(*Snapshot)(nil),       // 9: kv.Snapshot
-	(*Snapshot_Pair)(nil),  // 10: kv.Snapshot.Pair
-	nil,                    // 11: kv.Snapshot.LastSeqEntry
+	(Status)(0),                // 0: kv.Status
+	(Command_Op)(0),            // 1: kv.Command.Op
+	(*GetRequest)(nil),         // 2: kv.GetRequest
+	(*GetResponse)(nil),        // 3: kv.GetResponse
+	(*PutRequest)(nil),         // 4: kv.PutRequest
+	(*PutResponse)(nil),        // 5: kv.PutResponse
+	(*DeleteRequest)(nil),      // 6: kv.DeleteRequest
+	(*DeleteResponse)(nil),     // 7: kv.DeleteResponse
+	(*Command)(nil),            // 8: kv.Command
+	(*Snapshot)(nil),           // 9: kv.Snapshot
+	(*NodeInfo)(nil),           // 10: kv.NodeInfo
+	(*AddNodeRequest)(nil),     // 11: kv.AddNodeRequest
+	(*RemoveNodeRequest)(nil),  // 12: kv.RemoveNodeRequest
+	(*MembersRequest)(nil),     // 13: kv.MembersRequest
+	(*MembershipResponse)(nil), // 14: kv.MembershipResponse
+	(*Snapshot_Pair)(nil),      // 15: kv.Snapshot.Pair
+	nil,                        // 16: kv.Snapshot.LastSeqEntry
 }
 var file_kv_proto_depIdxs = []int32{
 	0,  // 0: kv.GetResponse.status:type_name -> kv.Status
 	0,  // 1: kv.PutResponse.status:type_name -> kv.Status
 	0,  // 2: kv.DeleteResponse.status:type_name -> kv.Status
 	1,  // 3: kv.Command.op:type_name -> kv.Command.Op
-	10, // 4: kv.Snapshot.pairs:type_name -> kv.Snapshot.Pair
-	11, // 5: kv.Snapshot.last_seq:type_name -> kv.Snapshot.LastSeqEntry
-	2,  // 6: kv.KV.Get:input_type -> kv.GetRequest
-	4,  // 7: kv.KV.Put:input_type -> kv.PutRequest
-	6,  // 8: kv.KV.Delete:input_type -> kv.DeleteRequest
-	3,  // 9: kv.KV.Get:output_type -> kv.GetResponse
-	5,  // 10: kv.KV.Put:output_type -> kv.PutResponse
-	7,  // 11: kv.KV.Delete:output_type -> kv.DeleteResponse
-	9,  // [9:12] is the sub-list for method output_type
-	6,  // [6:9] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	15, // 4: kv.Snapshot.pairs:type_name -> kv.Snapshot.Pair
+	16, // 5: kv.Snapshot.last_seq:type_name -> kv.Snapshot.LastSeqEntry
+	10, // 6: kv.AddNodeRequest.node:type_name -> kv.NodeInfo
+	0,  // 7: kv.MembershipResponse.status:type_name -> kv.Status
+	10, // 8: kv.MembershipResponse.nodes:type_name -> kv.NodeInfo
+	2,  // 9: kv.KV.Get:input_type -> kv.GetRequest
+	4,  // 10: kv.KV.Put:input_type -> kv.PutRequest
+	6,  // 11: kv.KV.Delete:input_type -> kv.DeleteRequest
+	11, // 12: kv.KV.AddNode:input_type -> kv.AddNodeRequest
+	12, // 13: kv.KV.RemoveNode:input_type -> kv.RemoveNodeRequest
+	13, // 14: kv.KV.Members:input_type -> kv.MembersRequest
+	3,  // 15: kv.KV.Get:output_type -> kv.GetResponse
+	5,  // 16: kv.KV.Put:output_type -> kv.PutResponse
+	7,  // 17: kv.KV.Delete:output_type -> kv.DeleteResponse
+	14, // 18: kv.KV.AddNode:output_type -> kv.MembershipResponse
+	14, // 19: kv.KV.RemoveNode:output_type -> kv.MembershipResponse
+	14, // 20: kv.KV.Members:output_type -> kv.MembershipResponse
+	15, // [15:21] is the sub-list for method output_type
+	9,  // [9:15] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_kv_proto_init() }
@@ -767,7 +1063,7 @@ func file_kv_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kv_proto_rawDesc), len(file_kv_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   10,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

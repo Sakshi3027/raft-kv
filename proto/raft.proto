@@ -11,10 +11,33 @@ service Raft {
   rpc InstallSnapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
 }
 
+enum EntryType {
+  NORMAL = 0;
+  CONFIG = 1; // command is a Membership, takes effect as soon as it's in the log
+}
+
 message LogEntry {
   uint64 index = 1;
   uint64 term = 2;
   bytes command = 3; // encoded kv command, opaque to raft
+  EntryType type = 4;
+}
+
+message Member {
+  string id = 1;
+  string raft_addr = 2;
+  string client_addr = 3;
+}
+
+message Membership {
+  repeated Member members = 1;
+}
+
+// what raft actually stores and ships as a snapshot: the state machine's
+// bytes plus the membership as of the snapshot's last index
+message SnapshotEnvelope {
+  Membership membership = 1;
+  bytes data = 2;
 }
 
 message RequestVoteRequest {

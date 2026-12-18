@@ -10,6 +10,11 @@ service KV {
   rpc Get(GetRequest) returns (GetResponse);
   rpc Put(PutRequest) returns (PutResponse);
   rpc Delete(DeleteRequest) returns (DeleteResponse);
+
+  // admin: change who's in the cluster, one node at a time
+  rpc AddNode(AddNodeRequest) returns (MembershipResponse);
+  rpc RemoveNode(RemoveNodeRequest) returns (MembershipResponse);
+  rpc Members(MembersRequest) returns (MembershipResponse);
 }
 
 enum Status {
@@ -75,4 +80,28 @@ message Snapshot {
   }
   repeated Pair pairs = 1;
   map<string, uint64> last_seq = 2; // dedup table has to survive too
+}
+
+message NodeInfo {
+  string id = 1;
+  string raft_addr = 2;
+  string client_addr = 3;
+}
+
+message AddNodeRequest {
+  NodeInfo node = 1;
+}
+
+message RemoveNodeRequest {
+  string id = 1;
+}
+
+message MembersRequest {}
+
+message MembershipResponse {
+  Status status = 1;
+  string leader_hint = 2;
+  repeated NodeInfo nodes = 3;
+  string leader = 4;
+  string error = 5; // e.g. another change still in progress
 }
