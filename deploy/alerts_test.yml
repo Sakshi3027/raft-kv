@@ -1,0 +1,72 @@
+# promtool test rules deploy/alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+
+tests:
+  # leader goes away for group 0 and doesn't come back
+  - interval: 5s
+    input_series:
+      - series: 'raft_is_leader{node="n1",group="0"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'raft_is_leader{node="n2",group="0"}'
+        values: '0 0 0 0 0 0 0 0'
+      - series: 'raft_is_leader{node="n1",group="1"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 10s
+        alertname: RaftNoLeader
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: RaftNoLeader
+        exp_alerts:
+          - exp_labels: {severity: page, group: "0"}
+            exp_annotations:
+              summary: "raft group 0 has no leader"
+              description: "No node has reported being leader of group 0 for 10s. Check how many nodes are up and whether they can reach each other."
+
+  # a leader change that settles in one scrape isn't two leaders
+  - interval: 15s
+    input_series:
+      - series: 'raft_is_leader{node="n1",group="0"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'raft_is_leader{node="n2",group="0"}'
+        values: '0 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RaftTwoLeaders
+        exp_alerts: []
+
+  # term keeps going up
+  - interval: 30s
+    input_series:
+      - series: 'raft_term_changes_total{node="n1",group="0"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RaftElectionStorm
+        exp_alerts:
+          - exp_labels: {severity: ticket, group: "0"}
+            exp_annotations:
+              summary: "group 0 went through 20 terms in 5m"
+              description: "Leadership keeps changing. Look at leader CPU, GC pauses and network latency between nodes."
+
+  # n3 stuck while the others move on
+  - interval: 15s
+    input_series:
+      - series: 'raft_commit_index{node="n1",group="0"}'
+        values: '100+500x10'
+      - series: 'raft_commit_index{node="n2",group="0"}'
+        values: '100+500x10'
+      - series: 'raft_commit_index{node="n3",group="0"}'
+        values: '100x10'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: RaftFollowerLagging
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: RaftFollowerLagging
+        exp_alerts:
+          - exp_labels: {severity: ticket, group: "0", node: "n3"}
+            exp_annotations:
+              summary: "n3 is 5000 entries behind in group 0"
+              description: "This node's commit index has been far behind the rest for a minute. Check whether it's up, has disk space, and can reach the leader."

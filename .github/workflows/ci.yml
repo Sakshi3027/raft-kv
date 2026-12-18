@@ -72,3 +72,10 @@ jobs:
         with:
           name: jepsen-histories
           path: test/jepsen/out/
+
+  alerts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool check + unit tests for the alert rules
+        run: make alerts-test

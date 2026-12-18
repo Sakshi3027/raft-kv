@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto cluster chaos sim jepsen cluster-up cluster-down cluster-logs
+.PHONY: build test race vet fmt clean proto cluster chaos sim jepsen alerts-test cluster-up cluster-down cluster-logs
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -19,6 +19,11 @@ sim:
 jepsen:
 	docker build --target jepsen -t raft-kv:jepsen .
 	cd test/jepsen && go test -tags jepsen -count=1 -v -timeout 30m .
+
+# promtool checks the alert rules and runs their unit tests
+alerts-test:
+	docker run --rm --entrypoint promtool -v $(CURDIR)/deploy:/d -w /d prom/prometheus:v3.1.0 check rules alerts.yml
+	docker run --rm --entrypoint promtool -v $(CURDIR)/deploy:/d -w /d prom/prometheus:v3.1.0 test rules alerts_test.yml
 
 # full length chaos run, ~15s
 chaos:

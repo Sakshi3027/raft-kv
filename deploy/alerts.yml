@@ -1,0 +1,67 @@
+# alert rules for a raft-kv cluster. loaded by deploy/prometheus.yml, tested
+# with promtool in deploy/alerts_test.yml (make alerts-test).
+groups:
+  - name: raft-kv
+    rules:
+      # every raft group should have exactly one leader. none means writes
+      # and reads to that group are failing right now.
+      - alert: RaftNoLeader
+        expr: sum by (group) (raft_is_leader) == 0
+        for: 10s
+        labels: {severity: page}
+        annotations:
+          summary: "raft group {{ $labels.group }} has no leader"
+          description: "No node has reported being leader of group {{ $labels.group }} for 10s. Check how many nodes are up and whether they can reach each other."
+
+      # two nodes both saying leader for long is fine for a moment (old one
+      # hasn't heard yet) but not for a minute.
+      - alert: RaftTwoLeaders
+        expr: sum by (group) (raft_is_leader) > 1
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "raft group {{ $labels.group }} reports {{ $value }} leaders"
+          description: "More than one node has claimed leadership for a minute. Usually a node cut off from the rest that hasn't stepped down, check the network."
+
+      # a healthy cluster barely changes terms. a stream of elections means
+      # flapping: overloaded leader, bad network, timeouts too tight.
+      - alert: RaftElectionStorm
+        expr: max by (group) (increase(raft_term_changes_total[5m])) > 5
+        labels: {severity: ticket}
+        annotations:
+          summary: "group {{ $labels.group }} went through {{ $value | humanize }} terms in 5m"
+          description: "Leadership keeps changing. Look at leader CPU, GC pauses and network latency between nodes."
+
+      # a follower that stops advancing is dead or can't keep up. the cluster
+      # still works, but one more failure and it won't.
+      - alert: RaftFollowerLagging
+        expr: max by (group) (raft_commit_index) - on (group) group_right min by (group, node) (raft_commit_index) > 1000
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.node }} is {{ $value }} entries behind in group {{ $labels.group }}"
+          description: "This node's commit index has been far behind the rest for a minute. Check whether it's up, has disk space, and can reach the leader."
+
+      - alert: RaftNodeDown
+        expr: up{job="raft-kv"} == 0
+        for: 30s
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.instance }} isn't answering scrapes"
+          description: "The node is down or its metrics endpoint is unreachable. With 3 nodes, one more failure takes the cluster down."
+
+      - alert: KVSlowWrites
+        expr: histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{op="put"}[1m]))) > 0.5
+        for: 2m
+        labels: {severity: ticket}
+        annotations:
+          summary: "p99 write latency is {{ $value | humanizeDuration }}"
+          description: "Writes wait on a disk fsync on a majority. Check disk latency on the leader and followers."
+
+      - alert: KVErrors
+        expr: sum(rate(kv_requests_total{status=~"timeout|error"}[1m])) / sum(rate(kv_requests_total[1m])) > 0.05
+        for: 2m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of requests are failing"
+          description: "More than 5% of client requests time out or fail. Usually lost quorum or an election storm, see the other alerts."

@@ -1,6 +1,8 @@
 global:
   scrape_interval: 2s # small cluster, short demo, want to see elections
 
+rule_files: [alerts.yml]
+
 scrape_configs:
   - job_name: raft-kv
     static_configs:
