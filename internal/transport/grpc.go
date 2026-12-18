@@ -1,0 +1,91 @@
+// Package transport carries raft rpcs between nodes over grpc.
+package transport
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/Sakshi3027/raft-kv/internal/raft"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
+
+// Client implements raft.Transport. connections are opened on first use
+// and reused after that. grpc reconnects on its own if a peer restarts.
+type Client struct {
+	addrs map[string]string // peer id -> raft address
+
+	mu    sync.Mutex
+	conns map[string]*grpc.ClientConn
+}
+
+func NewClient(addrs map[string]string) *Client {
+	return &Client{addrs: addrs, conns: map[string]*grpc.ClientConn{}}
+}
+
+func (c *Client) client(peer string) (raftpb.RaftClient, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if conn, ok := c.conns[peer]; ok {
+		return raftpb.NewRaftClient(conn), nil
+	}
+	addr, ok := c.addrs[peer]
+	if !ok {
+		return nil, fmt.Errorf("no address for peer %q", peer)
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	c.conns[peer] = conn
+	return raftpb.NewRaftClient(conn), nil
+}
+
+func (c *Client) RequestVote(ctx context.Context, peer string, req *raftpb.RequestVoteRequest) (*raftpb.RequestVoteResponse, error) {
+	cl, err := c.client(peer)
+	if err != nil {
+		return nil, err
+	}
+	return cl.RequestVote(ctx, req)
+}
+
+func (c *Client) AppendEntries(ctx context.Context, peer string, req *raftpb.AppendEntriesRequest) (*raftpb.AppendEntriesResponse, error) {
+	cl, err := c.client(peer)
+	if err != nil {
+		return nil, err
+	}
+	return cl.AppendEntries(ctx, req)
+}
+
+func (c *Client) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, conn := range c.conns {
+		conn.Close()
+	}
+	c.conns = map[string]*grpc.ClientConn{}
+}
+
+// Server exposes a raft.Node over grpc.
+type Server struct {
+	raftpb.UnimplementedRaftServer
+	node *raft.Node
+}
+
+// RegisterRaft hooks node up to a grpc server
+func RegisterRaft(s *grpc.Server, node *raft.Node) {
+	raftpb.RegisterRaftServer(s, &Server{node: node})
+}
+
+func (s *Server) RequestVote(_ context.Context, req *raftpb.RequestVoteRequest) (*raftpb.RequestVoteResponse, error) {
+	return s.node.HandleRequestVote(req), nil
+}
+
+func (s *Server) AppendEntries(_ context.Context, req *raftpb.AppendEntriesRequest) (*raftpb.AppendEntriesResponse, error) {
+	return s.node.HandleAppendEntries(req), nil
+}
+
+var _ raft.Transport = (*Client)(nil)
