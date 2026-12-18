@@ -202,12 +202,11 @@ func run(log *slog.Logger, o options) error {
 		groups = append(groups, server.Group{Node: node, FSM: fsm})
 	}
 
-	raftSrv := grpc.NewServer()
 	nodes := make([]*raft.Node, len(groups))
 	for i, g := range groups {
 		nodes[i] = g.Node
 	}
-	transport.RegisterRaft(raftSrv, nodes...)
+	raftSrv := transport.NewServer(nodes...)
 	kvSrv := grpc.NewServer()
 	m := metrics.New(id)
 	srv = server.NewSharded(groups, clientAddrs).WithMetrics(m)

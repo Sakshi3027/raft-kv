@@ -123,8 +123,7 @@ func (c *Cluster) start(id string) {
 		close(fsmDone)
 	}()
 
-	raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
-	transport.RegisterRaft(raftSrv, rn)
+	raftSrv, kvSrv := transport.NewServer(rn), grpc.NewServer()
 	kvpb.RegisterKVServer(kvSrv, server.New(rn, fsm, c.clientAddrs))
 	for srv, addr := range map[*grpc.Server]string{raftSrv: c.raftAddrs[id], kvSrv: c.clientAddrs[id]} {
 		l, err := c.listen(addr)

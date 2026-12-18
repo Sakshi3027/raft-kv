@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
 	"github.com/Sakshi3027/raft-kv/internal/raft"
@@ -43,13 +44,24 @@ func (c *Client) client(peer string) (raftpb.RaftClient, error) {
 	if !ok {
 		return nil, fmt.Errorf("no address for peer %q", peer)
 	}
-	conn, err := grpc.NewClient(addr,
+	// passthrough: resolve the name on every connect attempt. grpc's default
+	// dns resolver backs off on failed lookups, so a peer whose container was
+	// down (no dns record) stayed unreachable for seconds after it came back.
+	conn, err := grpc.NewClient("passthrough:///"+addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		// grpc's default reconnect backoff grows to 2 minutes. a restarted
 		// peer should hear from us within a few heartbeats, not minutes.
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: 50 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
 			MinConnectTimeout: time.Second,
+		}),
+		// a peer whose container or VM dies never sends a FIN or RST, so
+		// without pings we keep writing into a dead connection until TCP's
+		// retransmit timer gives up, seconds to minutes later
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                keepaliveTime,
+			Timeout:             time.Second,
+			PermitWithoutStream: true,
 		}),
 	)
 	if err != nil {
@@ -138,6 +150,19 @@ func (c *Client) Close() {
 		conn.Close()
 	}
 	c.conns = map[string]*grpc.ClientConn{}
+}
+
+const keepaliveTime = 2 * time.Second
+
+// NewServer makes a grpc server for raft traffic that accepts our keepalive
+// pings (grpc's default policy kills connections that ping this often)
+func NewServer(nodes ...*raft.Node) *grpc.Server {
+	s := grpc.NewServer(grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+		MinTime:             keepaliveTime / 2,
+		PermitWithoutStream: true,
+	}))
+	RegisterRaft(s, nodes...)
+	return s
 }
 
 // Server exposes one or more raft nodes over grpc, picked by the group on

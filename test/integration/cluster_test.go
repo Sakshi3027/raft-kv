@@ -228,8 +228,7 @@ func startGroups(t *testing.T, id string, ids []string, raftAddrs, clientAddrs m
 		groups = append(groups, server.Group{Node: node, FSM: fsm})
 	}
 
-	raftSrv, kvSrv := grpc.NewServer(), grpc.NewServer()
-	transport.RegisterRaft(raftSrv, nodes...)
+	raftSrv, kvSrv := transport.NewServer(nodes...), grpc.NewServer()
 	srv = server.NewSharded(groups, clientAddrs)
 	kvpb.RegisterKVServer(kvSrv, srv)
 	go raftSrv.Serve(raftL)
