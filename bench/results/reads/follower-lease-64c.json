@@ -1,0 +1,26 @@
+{
+  "label": "follower-lease",
+  "nodes": 3,
+  "clients": 64,
+  "duration_s": 15,
+  "read_ratio": 0.9,
+  "value_size": 128,
+  "total_ops_per_sec": 9279.666666666666,
+  "reads": {
+    "count": 125339,
+    "errors": 0,
+    "per_sec": 8355.933333333332,
+    "p50_ms": 5.839,
+    "p95_ms": 13.953,
+    "p99_ms": 21.23
+  },
+  "writes": {
+    "count": 13856,
+    "errors": 0,
+    "per_sec": 923.7333333333333,
+    "p50_ms": 7.764,
+    "p95_ms": 15.793,
+    "p99_ms": 25.702
+  },
+  "repeats": 3
+}

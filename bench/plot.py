@@ -99,3 +99,49 @@ if before:
     out2 = os.path.join(HERE, "..", "docs", "images", "batching-before-after.png")
     fig.savefig(out2, facecolor="white")
     print("wrote", os.path.normpath(out2))
+
+# read modes, 90% reads on 3 nodes (bench/reads.sh)
+MODES = [("readindex", "ReadIndex"), ("lease", "lease"), ("follower", "follower"), ("follower-lease", "follower + lease")]
+MODE_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # validated slots 1-4, in order
+reads = {}
+for path in glob.glob(os.path.join(HERE, "results", "reads", "*.json")):
+    mode, c = os.path.basename(path)[:-5].rsplit("-", 1)
+    reads[(mode, int(c[:-1]))] = json.load(open(path))
+if reads:
+    clients = sorted({c for _, c in reads})
+    panels = [
+        ("Throughput", "ops/sec (90% reads)", lambda r: r["total_ops_per_sec"], lambda v: f"{v / 1000:.1f}k"),
+        ("p50 read latency", "milliseconds", lambda r: r["reads"]["p50_ms"], lambda v: f"{v:.1f}"),
+    ]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), dpi=160)
+    w = 0.19
+    for ax, (title, ylabel, get, fmt) in zip(axes, panels):
+        top = 0
+        for i, ((mode, name), color) in enumerate(zip(MODES, MODE_COLORS)):
+            xs = [ci + (i - 1.5) * (w + 0.01) for ci in range(len(clients))]
+            ys = [get(reads[(mode, c)]) if (mode, c) in reads else 0 for c in clients]
+            ax.bar(xs, ys, w, color=color, label=name, zorder=3)
+            for x, y in zip(xs, ys):
+                ax.text(x, y, fmt(y), ha="center", va="bottom", color=TEXT, fontsize=8.5, zorder=4)
+            top = max(top, *ys)
+        ax.set_ylim(0, top * 1.15)
+        ax.set_xticks(range(len(clients)))
+        ax.set_xticklabels([f"{c} clients" for c in clients])
+        ax.set_title(title, loc="left", color=TEXT, fontsize=13, fontweight="bold", pad=10)
+        ax.set_ylabel(ylabel, color=MUTED)
+        ax.grid(axis="y", color=GRID, linewidth=1)
+        ax.set_axisbelow(True)
+        ax.tick_params(colors=MUTED, length=0)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color("#cccccc")
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncol=4, frameon=False, fontsize=10, labelcolor=TEXT, bbox_to_anchor=(0.99, 1.0))
+    fig.text(0.01, 0.01, "3 nodes on one 2 core VM, 90% reads, 128 byte values, median of 3 runs of 15s. "
+             "followers share the same cores, so spreading reads can't add capacity here",
+             color=MUTED, fontsize=9)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.93))
+    out3 = os.path.join(HERE, "..", "docs", "images", "read-modes.png")
+    fig.savefig(out3, facecolor="white")
+    print("wrote", os.path.normpath(out3))

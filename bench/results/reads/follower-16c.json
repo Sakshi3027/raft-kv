@@ -1,0 +1,26 @@
+{
+  "label": "follower",
+  "nodes": 3,
+  "clients": 16,
+  "duration_s": 15,
+  "read_ratio": 0.9,
+  "value_size": 128,
+  "total_ops_per_sec": 4130.266666666666,
+  "reads": {
+    "count": 55858,
+    "errors": 0,
+    "per_sec": 3723.866666666667,
+    "p50_ms": 3.489,
+    "p95_ms": 7.534,
+    "p99_ms": 10.685
+  },
+  "writes": {
+    "count": 6096,
+    "errors": 0,
+    "per_sec": 406.4,
+    "p50_ms": 3.388,
+    "p95_ms": 6.92,
+    "p99_ms": 10.023
+  },
+  "repeats": 3
+}

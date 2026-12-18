@@ -52,6 +52,7 @@ func main() {
 	label := flag.String("label", "", "name for this run in the json")
 	nodes := flag.Int("nodes", 0, "cluster size, just recorded in the json")
 	out := flag.String("out", "", "write results as json here")
+	follower := flag.Bool("follower", false, "send gets to any node (follower reads)")
 	flag.Parse()
 
 	value := []byte(strings.Repeat("x", *valueSize))
@@ -73,6 +74,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			c := client.New(addrList)
+			c.FollowerReads = *follower
 			defer c.Close()
 			for ctx.Err() == nil {
 				key := fmt.Sprintf("key-%d", rand.N(*keys))

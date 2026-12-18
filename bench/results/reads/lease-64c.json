@@ -1,0 +1,26 @@
+{
+  "label": "lease",
+  "nodes": 3,
+  "clients": 64,
+  "duration_s": 15,
+  "read_ratio": 0.9,
+  "value_size": 128,
+  "total_ops_per_sec": 12576.8,
+  "reads": {
+    "count": 169872,
+    "errors": 0,
+    "per_sec": 11324.8,
+    "p50_ms": 4,
+    "p95_ms": 9.928,
+    "p99_ms": 16.028
+  },
+  "writes": {
+    "count": 18780,
+    "errors": 0,
+    "per_sec": 1252,
+    "p50_ms": 7.226,
+    "p95_ms": 16.094,
+    "p99_ms": 43.463
+  },
+  "repeats": 3
+}
