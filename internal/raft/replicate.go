@@ -120,7 +120,7 @@ func (n *Node) advanceCommit() {
 			}
 		}
 		if count >= n.quorum() {
-			n.commitIndex = idx
+			n.setCommitIndex(idx)
 			return
 		}
 	}

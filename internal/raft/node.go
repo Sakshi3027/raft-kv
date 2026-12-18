@@ -61,6 +61,10 @@ type Node struct {
 	log []*raftpb.LogEntry
 
 	commitIndex uint64 // highest index known to be on a majority
+	lastApplied uint64 // highest index handed to applyCh
+
+	applyCh   chan ApplyMsg
+	applyCond *sync.Cond
 
 	// leader only, reset on every election win
 	nextIndex  map[string]uint64 // next entry to send each peer
@@ -74,12 +78,15 @@ type Node struct {
 }
 
 func NewNode(cfg Config, trans Transport) *Node {
-	return &Node{
-		cfg:    cfg,
-		trans:  trans,
-		state:  Follower,
-		stopCh: make(chan struct{}),
+	n := &Node{
+		cfg:     cfg,
+		trans:   trans,
+		state:   Follower,
+		stopCh:  make(chan struct{}),
+		applyCh: make(chan ApplyMsg, 64),
 	}
+	n.applyCond = sync.NewCond(&n.mu)
+	return n
 }
 
 func (n *Node) Start() {
@@ -87,8 +94,9 @@ func (n *Node) Start() {
 	n.resetElectionTimer()
 	n.mu.Unlock()
 
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go n.runElectionTimer()
+	go n.runApplier()
 }
 
 func (n *Node) Stop() {
@@ -100,6 +108,7 @@ func (n *Node) Stop() {
 	// set under the lock so becomeLeader can't wg.Add after we start waiting
 	n.stopped = true
 	close(n.stopCh)
+	n.applyCond.Broadcast()
 	n.mu.Unlock()
 	n.wg.Wait()
 }

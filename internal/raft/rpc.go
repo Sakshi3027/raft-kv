@@ -91,7 +91,7 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 
 	if req.LeaderCommit > n.commitIndex {
 		lastNew := req.PrevLogIndex + uint64(len(req.Entries))
-		n.commitIndex = min(req.LeaderCommit, lastNew)
+		n.setCommitIndex(min(req.LeaderCommit, lastNew))
 	}
 
 	resp.Success = true
