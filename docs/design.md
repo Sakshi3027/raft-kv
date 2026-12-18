@@ -140,6 +140,20 @@ not done: learners. a new node votes as soon as it's added, while it may still b
 
 the simulator's nemesis adds and removes nodes in the middle of the chaos, and the integration test replaces a node over real gRPC.
 
+## multi-raft
+
+one raft group has one leader, and every write goes through it and onto every node. past a point the only way to go faster is more groups.
+
+- `-shards N` runs N raft groups in one process. each has its own log, badger dir, state machine, snapshots and leader. they share the grpc servers and the connections to peers. every raft rpc carries a `group` field and the receiving server hands it to that group's node.
+- a key belongs to group `fnv32a(key) % N` (`internal/shard`). client and server use the same function. the client asks for N once and keeps a leader per group, so it doesn't bounce between leaders.
+- `-replicas R` puts each group on R nodes: sort the node ids, group g goes on ids g..g+R-1 round robin. every node computes this from the same `-peers` list, so there's nothing to agree on at runtime. a node that doesn't host a key's group answers NOT_LEADER with a hint to one that does.
+- membership changes are per group. `raftctl add-node` walks through every group one by one. adding a node that's already there is a no-op, so re-running after a failure is safe.
+- the shard count is written to the data dir on first start. starting with a different count fails instead of silently sending keys to groups that never had them.
+
+the benchmark that mattered: more groups on the same three nodes changes nothing, because every node still writes every entry. the same CPU budget per node on six nodes with groups of three is where throughput goes up and latency comes down.
+
+what's missing: resharding (splitting a group), moving groups between nodes, leader balancing, and transactions across groups.
+
 ## exactly once writes
 
 a client that times out doesn't know if its write happened, so it retries. without anything else that write could land twice. every write carries a random client id plus a sequence number, and the state machine keeps the highest sequence applied per client. a duplicate gets skipped. the table is part of the snapshot, so it survives restarts and catch-up.
@@ -195,5 +209,6 @@ all nodes on one 2 core VM, so treat these as relative, not absolute. 3 nodes be
 ## what I'd do next
 
 - **learners**, so a new node catches up before it votes
+- **group splits and leader balancing** for multi-raft
 - **pipelining**: more than one AppendEntries in flight per follower
 - **chunked snapshots** so a big state doesn't go in one gRPC message

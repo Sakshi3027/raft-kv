@@ -27,7 +27,7 @@ It starts from a question the Raft paper answers on a whiteboard but rarely in c
 | A client retries a write that already went through | The write is applied once. |
 | A node is added or removed while the cluster is serving traffic | The change commits like any other write. Quorum follows the new config, and a removed node can't disrupt the cluster afterwards. |
 
-Every read and write is linearizable: all clients see one history, as if there were a single copy of the data.
+Every read and write is linearizable: all clients see one history, as if there were a single copy of the data. With sharding on, that holds per key: each key lives in exactly one raft group, and there are no transactions across keys.
 
 ## Results
 
@@ -70,6 +70,13 @@ Every read and write is linearizable: all clients see one history, as if there w
 - All nodes ran on one 2-core VM with every write fsynced, so the absolute numbers mostly measure that machine, and tail latency at 64 clients is mostly CPU contention. The comparisons are the useful part. Each number is the median of 3 runs.
 
 ![Throughput before and after batching and group commit](docs/images/batching-before-after.png)
+
+**Multi-Raft** (`./bench/scaleout.sh`, every node a container with the same small CPU budget)
+
+![Throughput and write latency with and without multi-raft placement](docs/images/multi-raft.png)
+
+- **More groups on the same nodes doesn't help.** Every node still stores and applies every write, so 4 groups on 3 nodes runs about as fast as 1 (also true on the shared VM, `./bench/shards.sh`).
+- **Spreading groups over more nodes does.** 6 nodes with each group on 3 of them gives 24% more throughput and cuts p50 write latency from 73 ms to 28 ms, because each node handles half the writes. It's short of 2x because the load generator runs on the same 2 cores as the containers.
 
 **Reads** (3 nodes, 90% reads, `./bench/reads.sh`)
 
@@ -118,6 +125,7 @@ A follower that receives a request answers NOT_LEADER with the leader's address,
 - **Reads use ReadIndex, not the leader's local state.** A leader that was cut off still believes it leads. Before every read it confirms leadership with a majority, and every new leader commits an empty entry first so it knows what is committed.
 - **Leader leases are opt-in.** With `-lease-reads`, a leader that a majority acked within the last 90% of the minimum election timeout answers reads without a heartbeat round. It's safe because followers refuse to vote while they still hear from a leader, and a restarted node holds its vote for one election timeout. It does assume clocks tick at about the same rate, which is why it's off by default.
 - **Followers can serve reads too.** A follower asks the leader for a read index, waits until it has applied that far, and answers from its own copy. Still linearizable, and the client opts in per request.
+- **Multi-Raft for scale.** With `-shards N` a server runs N independent raft groups, each with its own log, storage, state machine and leader. A key belongs to one group by FNV hash. Raft RPCs carry a group id and share one set of connections. With `-replicas R` each group lives on R of the nodes, placed round robin from the peer list so every node computes the same layout without a coordinator. A node asked about a group it doesn't host points the client at one that does.
 - **Pre-vote before every election.** A node asks "would you vote for me?" before raising its term, and peers that hear from a healthy leader say no. A node coming back from a partition can't knock out a working leader.
 - **The key-value store is rebuilt on every start.** It is restored from the latest snapshot plus the log after it, so a restart can never apply a delete or an overwrite twice.
 - **Writes are applied exactly once.** Every write carries a client id and sequence number. The dedup table lives in the state machine and travels inside snapshots.
@@ -134,7 +142,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 
 | Folder | Contents |
 |---|---|
-| `internal/raft` | Elections, pre-vote, replication with batching and group commit, commit rule, ReadIndex, leader leases, follower reads, snapshots, membership changes |
+| `internal/raft` | Elections, pre-vote, replication with batching and group commit, commit rule, ReadIndex, leader leases, follower reads, snapshots, membership changes, one raft group per node instance |
 | `internal/storage` | Durable term, vote, log and snapshot on BadgerDB with synced writes |
 | `internal/kv` | The state machine: applies committed commands, dedups retries, snapshots and restores itself |
 | `internal/transport` | gRPC between nodes |
@@ -144,6 +152,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 | `cmd/server`, `cmd/client` | The node binary and the `raftctl` CLI |
 | `test/fault` | Fault injection network, in-process cluster harness, crash, partition and chaos tests |
 | `test/sim` | Seeded in-memory simulation: network faults, crashes, invariant checks, replay by seed |
+| `internal/shard` | Key to group hashing and group placement |
 | `test/jepsen` | Docker cluster driver and nemesis: iptables, kill -9, pause, netem |
 | `test/integration` | Real gRPC nodes on localhost, including a full cluster restart |
 | `bench/` | Load generator, benchmark runner, plotting script and raw results |
@@ -170,6 +179,13 @@ In another terminal:
 ```
 
 Kill whichever node is leading and the next command still works.
+
+**Sharded:** pass the same `-shards` (and optionally `-replicas`) to every node. The client learns the shard count on its first request and keeps a leader per group.
+
+```bash
+./bin/raft-kv -id n1 ... -shards 6 -replicas 3    # every node, same numbers
+./bin/raftctl members                              # also prints each group's leader
+```
 
 **Add or remove nodes live:**
 
@@ -237,6 +253,8 @@ make sim           # 50 seeded simulations, SIM_SEEDS=500 make sim for a long so
 make jepsen        # real containers and network cuts, needs Docker
 ./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
 ./bench/reads.sh   # read heavy, ReadIndex vs lease vs follower reads
+./bench/shards.sh  # 1 to 8 raft groups on 3 nodes
+./bench/scaleout.sh # docker, CPU capped nodes, with and without placement
 python3 bench/plot.py
 ```
 
@@ -250,6 +268,7 @@ python3 bench/plot.py
 - **Membership changes found two bugs on day one.** A `-join` node given its own address thought it was a one-node cluster and elected itself. And ReadIndex read the peer list after releasing a lock, which was only safe while the config never changed. The live test and the simulator caught one each.
 - **Leases needed a fix nobody talks about.** A follower that acks the leader, crashes and restarts right away has forgotten it was vouching for a lease, and can vote in a new leader while the old one still serves reads. With leases on, a node now holds its vote for one election timeout after starting. I also made the lease too long on purpose to check that the simulator notices, and it does.
 - **The Docker setup found an address bug.** Nodes started without `-advertise-raft` listed themselves as `localhost:7000`. Harmless until the first membership change, which writes the leader's own view into the replicated config, after which every follower would dial itself to reach the leader. The server now refuses to start with a localhost address when its peers are elsewhere, and both compose files pass real addresses.
+- **The first sharding benchmark said sharding was useless.** Eight groups on three nodes were slower than one. They were right for that setup: every node still did every write. The gain only showed up once groups were placed on a subset of the nodes, which is the whole point of Multi-Raft and the part I'd skipped.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations
@@ -257,6 +276,9 @@ python3 bench/plot.py
 - **No learners.** A new node votes as soon as it's added, before it has caught up. Adding it as a non-voting learner first would avoid a short dip in availability on small clusters.
 - **Addresses are part of the replicated config.** A node that comes back on a different address needs a remove and add, same as etcd.
 - **One AppendEntries in flight per follower.** Batching is in, pipelining several requests per follower is not.
+- **No resharding.** The shard count is fixed when the cluster is created and pinned in each data dir. Changing it would mean moving keys between groups, which needs a split protocol.
+- **Placement is static.** It's computed from the peer list at startup. Membership changes still work per group, but the cluster doesn't move groups around on its own, and there's no leader balancing, so one node can end up leading more groups than the others.
+- **No cross-shard transactions.** Each key is linearizable, but a write to two keys in different groups is two independent writes.
 - **Leases trust clocks.** They assume clock rates on different nodes stay close, which holds on normal hardware but not under a badly misbehaving VM clock. That's why they're off by default.
 - **Snapshots go in one message.** Very large state would need chunked InstallSnapshot.
 - **Benchmarks ran on one 2-core VM.** Treat them as relative, not as production capacity.
