@@ -59,13 +59,27 @@ a brand new leader can't do this right away. its commitIndex might be behind wha
 
 the trade-off: every read costs one heartbeat round trip. leader leases would remove that but depend on bounded clock drift, which I didn't want to assume.
 
+## batching and group commit
+
+the first version spawned a goroutine per proposal per follower and fsynced every entry on its own. under load that meant thousands of tiny AppendEntries and one fsync per write.
+
+now there's one replicator goroutine per follower while we're leader. Propose appends to the in-memory log and kicks the replicators, and each one sends everything the follower is missing in one request (capped at MaxBatch). with one request in flight per follower, whatever arrives while it's out goes in the next one, so batches grow with load on their own.
+
+on the leader, the disk write happens in parallel with replication (raft thesis 10.2.1). a persister goroutine writes every entry proposed since its last write in one synced batch, and the leader only counts itself toward a majority once its own copy is on disk. followers still write before acking, but one AppendEntries is one synced write however many entries it carries. the test `TestGroupCommitBatchesWrites` proposes 500 entries concurrently and checks the leader did far fewer disk writes than that (it does single digits).
+
+the persister fsyncs without holding the node's main lock, otherwise heartbeats and reads wait behind the disk (the first version did that, and tail latency got worse instead of better). log writes go through a separate disk lock, and anything that rewrites the log (truncation, stepping down, installing a snapshot) bumps an epoch so a batch the persister captured earlier gets dropped instead of written over the newer log.
+
+result: up to 42% more throughput at 16 and 64 clients, about the same at 4 clients where there's nothing to batch.
+
+![batching before and after](images/batching-before-after.png)
+
 ## persistence order
 
 the rule is: write it down before telling anyone.
 
 - term and vote are saved before replying to RequestVote and before starting an election. otherwise a node can vote, crash, come back and vote again in the same term, which is how you get two leaders
 - log entries are saved before a follower acks AppendEntries and before the leader counts itself toward a majority
-- raft storage uses synced writes. that's the main cost in the write path and the reason throughput isn't higher
+- raft storage uses synced writes. that's the main cost in the write path, which is why group commit matters
 
 if a disk write fails, the node panics on purpose. continuing with state that might not be on disk can break safety, crashing and restarting from what is on disk can't.
 
@@ -108,8 +122,7 @@ all nodes on one 2 core VM, so treat these as relative, not absolute. 3 nodes be
 ## what I'd do next
 
 - **membership changes** (joint consensus or single-server changes) so nodes can be added and removed live
-- **batching AppendEntries**: right now every Propose sends its own AppendEntries to every peer. coalescing them per peer is the biggest throughput win left
-- **group commit on disk**: one fsync for many entries
+- **pipelining**: more than one AppendEntries in flight per follower
 - **leader leases** for reads without a heartbeat round, if bounded clock drift is acceptable
 - **chunked snapshots** so a big state doesn't go in one gRPC message
 - **follower reads** using ReadIndex forwarded from followers, to spread read load

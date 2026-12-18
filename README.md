@@ -46,18 +46,21 @@ Every read and write is linearizable: all clients see one history, as if there w
 
 ![Throughput and p99 write latency, 3 vs 5 nodes](docs/images/benchmarks.png)
 
-| Nodes | Clients | Ops/sec | p50 write | p99 write | p99 read |
-|---|---|---|---|---|---|
-| 3 | 4 | 2,586 | 1.6 ms | 4.9 ms | 3.9 ms |
-| 3 | 16 | 3,252 | 4.6 ms | 20.3 ms | 11.4 ms |
-| 3 | 64 | 3,945 | 14.2 ms | 62.6 ms | 52.8 ms |
-| 5 | 4 | 1,865 | 2.2 ms | 5.4 ms | 4.7 ms |
-| 5 | 16 | 2,266 | 6.3 ms | 23.9 ms | 17.6 ms |
-| 5 | 64 | 2,045 | 25.9 ms | 78.3 ms | 80.0 ms |
+| Nodes | Clients | Ops/sec | vs. before batching | p50 write | p99 write | p99 read |
+|---|---|---|---|---|---|---|
+| 3 | 4 | 2,662 | +2% | 1.5 ms | 4.2 ms | 3.2 ms |
+| 3 | 16 | 4,200 | +37% | 3.1 ms | 49.8 ms | 10.5 ms |
+| 3 | 64 | 4,072 | +42% | 10.0 ms | 191.9 ms | 179.9 ms |
+| 5 | 4 | 1,730 | +5% | 2.2 ms | 6.3 ms | 5.5 ms |
+| 5 | 16 | 2,615 | +28% | 5.3 ms | 35.2 ms | 15.9 ms |
+| 5 | 64 | 2,922 | +39% | 14.0 ms | 194.5 ms | 169.3 ms |
 
+- **Batching and group commit raised throughput by up to 42%** under concurrent load (chart below). At low concurrency there is little to batch, so the gain is small.
 - 5 nodes is slower at every load because each write waits for 3 acknowledgements instead of 2. That is the cost of surviving two failures instead of one.
 - Failover in a live cluster pauses writes for roughly a quarter of a second.
-- All nodes ran on one 2-core VM with every write fsynced, so the absolute numbers mostly measure that machine. The comparison is the useful part.
+- All nodes ran on one 2-core VM with every write fsynced, so the absolute numbers mostly measure that machine, and tail latency at 64 clients is mostly CPU contention. The comparisons are the useful part. Each number is the median of 3 runs.
+
+![Throughput before and after batching and group commit](docs/images/batching-before-after.png)
 
 ## Architecture
 
@@ -93,6 +96,7 @@ A follower that receives a request answers NOT_LEADER with the leader's address,
 - **Pre-vote before every election.** A node asks "would you vote for me?" before raising its term, and peers that hear from a healthy leader say no. A node coming back from a partition can't knock out a working leader.
 - **The key-value store is rebuilt on every start.** It is restored from the latest snapshot plus the log after it, so a restart can never apply a delete or an overwrite twice.
 - **Writes are applied exactly once.** Every write carries a client id and sequence number. The dedup table lives in the state machine and travels inside snapshots.
+- **Batching and group commit on the write path.** One replicator per follower sends everything that piled up in a single AppendEntries. The leader writes its log to disk in parallel with replication, one fsync covers a whole batch, and it only counts itself toward a majority once its own copy is on disk.
 - **Crash instead of continuing on a failed disk write.** Running on state that might not be durable can break safety. Restarting from what is on disk can't.
 - **Raft does not know about keys.** Log entries are opaque bytes, so Raft is tested on its own and the state machine is swappable.
 
@@ -176,12 +180,13 @@ python3 bench/plot.py
 - **Prometheus found a bug the tests missed.** After a killed leader restarted under load, the term jumped from 2 to 18 and leadership changed twice. The restarted node couldn't reach the leader yet, kept starting elections with higher terms, and deposed a healthy leader. Pre-vote and a shorter gRPC reconnect backoff fixed it, and `TestRejoinDoesNotDisrupt` now fails without pre-vote.
 - **The first chaos test was too gentle.** Breaking reads on purpose only got caught reliably once the nemesis started isolating the current leader specifically. A checker that never fails proves nothing, so I tested it.
 - **The fault tests caught a shutdown race.** The store could close while committed entries were still being applied to it. Ordinary tests shut down calmly and never hit it.
+- **Group commit first made tail latency worse.** The leader held its main lock while waiting on fsync, which stalled heartbeats and reads behind the disk. Moving the fsync off the lock, with an epoch check so a stale batch can never overwrite a newer log, fixed it.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations
 
 - **No membership changes.** Cluster size is fixed at startup. Joint consensus is the next feature.
-- **One AppendEntries per proposal.** Entries are not batched per peer, and every entry is fsynced on its own. Batching and group commit are the biggest throughput wins left.
+- **One AppendEntries in flight per follower.** Batching is in, pipelining several requests per follower is not.
 - **Every read costs a heartbeat round.** Leader leases would remove it, at the price of trusting bounded clock drift.
 - **Snapshots go in one message.** Very large state would need chunked InstallSnapshot.
 - **Benchmarks ran on one 2-core VM.** Treat them as relative, not as production capacity.

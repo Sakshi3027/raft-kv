@@ -53,8 +53,49 @@ for ax, (title, ylabel, get, fmt) in zip(axes, panels):
     ax.spines["bottom"].set_color("#cccccc")
     ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
 
-fig.text(0.01, 0.01, "all nodes on one 2 core VM, synced writes to disk, 50% reads, 128 byte values, 15s per run",
+fig.text(0.01, 0.01, "all nodes on one 2 core VM, synced writes to disk, 50% reads, 128 byte values, median of 3 runs of 15s",
          color=MUTED, fontsize=9)
 fig.tight_layout(rect=(0, 0.04, 1, 1))
 fig.savefig(OUT, facecolor="white")
 print("wrote", os.path.normpath(OUT))
+
+# before vs after batching + group commit, throughput only
+before = {}
+for path in glob.glob(os.path.join(HERE, "results", "before-batching", "*.json")):
+    r = json.load(open(path))
+    before[(r["nodes"], r["clients"])] = r["total_ops_per_sec"]
+if before:
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), dpi=160, sharey=True)
+    for ax, n in zip(axes, sorted(runs)):
+        xs = [r["clients"] for r in runs[n]]
+        after_ys = [r["total_ops_per_sec"] for r in runs[n]]
+        before_ys = [before.get((n, c), 0) for c in xs]
+        pos = range(len(xs))
+        w = 0.36
+        ax.bar([p - w / 2 - 0.01 for p in pos], before_ys, w, color="#b3b3b3", label="before")
+        ax.bar([p + w / 2 + 0.01 for p in pos], after_ys, w, color=COLORS[n], label="after batching + group commit")
+        for p, b, a in zip(pos, before_ys, after_ys):
+            if b:
+                ax.text(p + w / 2 + 0.01, a + 60, f"{(a / b - 1) * 100:+.0f}%", ha="center", color=TEXT, fontsize=10)
+        ax.set_xticks(list(pos))
+        ax.set_xticklabels([str(x) for x in xs])
+        ax.set_xlabel("concurrent clients", color=MUTED)
+        ax.set_title(f"{n} nodes", loc="left", color=TEXT, fontsize=13, fontweight="bold", pad=10)
+        ax.grid(axis="y", color=GRID, linewidth=1)
+        ax.set_axisbelow(True)
+        ax.tick_params(colors=MUTED, length=0)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color("#cccccc")
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    for ax in axes:
+        ax.set_ylim(0, max(max(before.values()), max(r["total_ops_per_sec"] for rs in runs.values() for r in rs)) * 1.15)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend([handles[0]], ["before"], loc="upper right", frameon=False, fontsize=10, labelcolor=TEXT, bbox_to_anchor=(0.99, 1.0))
+    axes[0].set_ylabel("ops/sec (reads + writes)", color=MUTED)
+    fig.text(0.01, 0.01, "same VM, same settings, median of 3 runs each", color=MUTED, fontsize=9)
+    fig.text(0.99, 0.905, "colored = after batching + group commit", ha="right", color=MUTED, fontsize=9.5)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.93))
+    out2 = os.path.join(HERE, "..", "docs", "images", "batching-before-after.png")
+    fig.savefig(out2, facecolor="white")
+    print("wrote", os.path.normpath(out2))
