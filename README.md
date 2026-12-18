@@ -36,7 +36,7 @@ docs/              design notes
 
 - [x] protobuf + grpc
 - [x] leader election
-- [ ] log replication
+- [x] log replication
 - [ ] kv state machine
 - [ ] client api + leader redirect
 - [ ] persistence + snapshots
