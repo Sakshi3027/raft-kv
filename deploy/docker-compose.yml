@@ -1,7 +1,8 @@
-# 3 node cluster + prometheus
+# 3 node cluster + prometheus + grafana
 #   make cluster-up
 #   raftctl put user:1 sakshi        (talks to localhost:8001-8003)
-#   open http://localhost:9090
+#   open http://localhost:9090    (prometheus, alerts under /alerts)
+#   open http://localhost:3000    (grafana, the raft-kv dashboard)
 #
 # clients run on the host, so leader hints point at the published
 # localhost ports. nodes talk to each other by service name.
@@ -39,6 +40,18 @@ services:
     volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./alerts.yml:/etc/prometheus/alerts.yml:ro"]
     ports: ["9090:9090"]
     depends_on: [n1, n2, n3]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/raft-kv.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
 
 volumes:
   n1-data:
