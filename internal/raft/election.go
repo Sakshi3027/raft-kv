@@ -13,6 +13,9 @@ func (n *Node) randomElectionTimeout() time.Duration {
 	if hi <= lo {
 		return lo
 	}
+	if n.cfg.Rand != nil { // caller holds n.mu, so this is safe to share
+		return lo + time.Duration(n.cfg.Rand.Int64N(int64(hi-lo)))
+	}
 	return lo + rand.N(hi-lo)
 }
 

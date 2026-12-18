@@ -2,6 +2,7 @@
 package raft
 
 import (
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,10 @@ type Config struct {
 	ElectionTimeoutMax time.Duration
 	HeartbeatInterval  time.Duration
 	MaxBatch           int // max entries per AppendEntries, 0 = no limit
+
+	// Rand picks election timeouts. nil = the global source. the simulator
+	// passes a seeded one so a run's timing choices replay from its seed.
+	Rand *rand.Rand
 
 	Storage Storage // nil = nothing survives a restart
 }
