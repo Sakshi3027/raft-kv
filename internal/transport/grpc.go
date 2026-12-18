@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/Sakshi3027/raft-kv/internal/raft"
@@ -36,7 +38,15 @@ func (c *Client) client(peer string) (raftpb.RaftClient, error) {
 	if !ok {
 		return nil, fmt.Errorf("no address for peer %q", peer)
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		// grpc's default reconnect backoff grows to 2 minutes. a restarted
+		// peer should hear from us within a few heartbeats, not minutes.
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: 50 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
+			MinConnectTimeout: time.Second,
+		}),
+	)
 	if err != nil {
 		return nil, err
 	}
