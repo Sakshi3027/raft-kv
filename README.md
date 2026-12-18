@@ -41,6 +41,8 @@ Every read and write is linearizable: all clients see one history, as if there w
 | Chaos: random kills, restarts, partitions and leader isolation | Every history of roughly 4,000 to 5,000 operations checked linearizable by porcupine |
 | Checker sanity: reads deliberately broken to skip ReadIndex | Flagged as not linearizable |
 | Two leaders in the same term | Never observed, a monitor checks this throughout every fault test |
+| Seeded simulation: hundreds of in-memory clusters, each with its own seed for faults, latencies, duplicated messages, workload and election timeouts | Every seed linearizable, no node ever applies a different entry at the same index |
+| Simulator sanity: the same broken reads | Caught by about half of the seeds |
 
 **Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
@@ -117,6 +119,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 | `client/` | Go client that finds the leader, retries and dedups |
 | `cmd/server`, `cmd/client` | The node binary and the `raftctl` CLI |
 | `test/fault` | Fault injection network, in-process cluster harness, crash, partition and chaos tests |
+| `test/sim` | Seeded in-memory simulation: network faults, crashes, invariant checks, replay by seed |
 | `test/integration` | Real gRPC nodes on localhost, including a full cluster restart |
 | `bench/` | Load generator, benchmark runner, plotting script and raw results |
 | `deploy/` | Docker Compose cluster and Prometheus config |
@@ -169,8 +172,9 @@ Every node serves `/metrics` and `/healthz` (ports 9101 to 9103 locally and in D
 ## Tests and benchmarks
 
 ```bash
-make race          # every test with the race detector (42 tests)
+make race          # every test with the race detector
 make chaos         # the full fault injection suite, about 30 seconds
+make sim           # 50 seeded simulations, SIM_SEEDS=500 make sim for a long soak
 ./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
 python3 bench/plot.py
 ```
@@ -178,6 +182,7 @@ python3 bench/plot.py
 ## Notes from building it
 
 - **Prometheus found a bug the tests missed.** After a killed leader restarted under load, the term jumped from 2 to 18 and leadership changed twice. The restarted node couldn't reach the leader yet, kept starting elections with higher terms, and deposed a healthy leader. Pre-vote and a shorter gRPC reconnect backoff fixed it, and `TestRejoinDoesNotDisrupt` now fails without pre-vote.
+- **Simulation runs hundreds of clusters a minute.** No gRPC, no real disk, every fault decision from one seed, and a failing run prints the command that replays it. The one thing it can't pin down is Go's goroutine scheduler, so a seed replays the same faults, timing choices and workload rather than the exact same thread interleaving.
 - **The first chaos test was too gentle.** Breaking reads on purpose only got caught reliably once the nemesis started isolating the current leader specifically. A checker that never fails proves nothing, so I tested it.
 - **The fault tests caught a shutdown race.** The store could close while committed entries were still being applied to it. Ordinary tests shut down calmly and never hit it.
 - **Group commit first made tail latency worse.** The leader held its main lock while waiting on fsync, which stalled heartbeats and reads behind the disk. Moving the fsync off the lock, with an epoch check so a stale batch can never overwrite a newer log, fixed it.

@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto cluster chaos cluster-up cluster-down cluster-logs
+.PHONY: build test race vet fmt clean proto cluster chaos sim cluster-up cluster-down cluster-logs
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -9,6 +9,11 @@ test:
 
 race:
 	go test -race -count=1 -short ./...
+
+# seeded simulation, SIM_SEEDS=200 make sim for a long run, replay one with
+# go test ./test/sim -run TestSimulation -seed=<n> -v
+sim:
+	SIM_SEEDS=$${SIM_SEEDS:-50} go test -race -count=1 -run TestSimulation ./test/sim/
 
 # full length chaos run, ~15s
 chaos:

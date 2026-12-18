@@ -113,6 +113,23 @@ to make sure the checker actually catches things, I broke reads on purpose (skip
 
 the harness also caught a real shutdown race: the kv store could be closed while the apply loop was still writing a committed entry into it.
 
+## seeded simulation
+
+the fault harness uses real gRPC and real disks, so it's slow and each run is a one-off. `test/sim` runs whole clusters in memory instead: raft nodes talk through an in-memory network, raft storage is in-memory badger that survives a "crash", and the kv store is thrown away on crash like the real server does.
+
+every random choice comes from one seed: cluster size, drop and duplicate rates, message delays, which node crashes or gets partitioned and when, the client workload, and each node's election timeouts (`raft.Config.Rand`). a run takes a couple of seconds, so CI runs a fresh batch of seeds on every push, and `make sim` runs 50 locally.
+
+each run checks:
+
+- **election safety**: a monitor samples every node and fails the run if two nodes ever lead the same term
+- **state machine safety**: every entry a node applies is recorded by index, and two nodes applying different entries at the same index fails the run
+- **linearizability**: every client operation goes into a history checked by porcupine
+- **recovery**: after the chaos, everything heals and every key has to be readable
+
+a failing seed prints `go test ./test/sim -run TestSimulation -seed=<n> -v`. what it can't control is the Go scheduler: goroutines still interleave however the runtime decides. so a seed reproduces the same faults, timings and workload, not the identical execution. making it fully deterministic would mean running raft as a single-threaded state machine driven by a simulated clock, which is the next step if I wanted that.
+
+breaking reads on purpose (skipping ReadIndex) gets caught by roughly half the seeds.
+
 ## benchmarks
 
 ![benchmarks](images/benchmarks.png)
