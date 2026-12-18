@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto cluster chaos sim cluster-up cluster-down cluster-logs
+.PHONY: build test race vet fmt clean proto cluster chaos sim jepsen cluster-up cluster-down cluster-logs
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -14,6 +14,11 @@ race:
 # go test ./test/sim -run TestSimulation -seed=<n> -v
 sim:
 	SIM_SEEDS=$${SIM_SEEDS:-50} go test -race -count=1 -run TestSimulation ./test/sim/
+
+# real containers, real network cuts. needs docker. JEPSEN_TIME=2m for longer
+jepsen:
+	docker build --target jepsen -t raft-kv:jepsen .
+	cd test/jepsen && go test -tags jepsen -count=1 -v -timeout 30m .
 
 # full length chaos run, ~15s
 chaos:
