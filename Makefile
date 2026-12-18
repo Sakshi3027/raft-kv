@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto cluster chaos sim jepsen alerts-test cluster-up cluster-down cluster-logs
+.PHONY: build test race vet fmt clean proto cluster chaos sim jepsen alerts-test fuzz cluster-up cluster-down cluster-logs
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -19,6 +19,14 @@ sim:
 jepsen:
 	docker build --target jepsen -t raft-kv:jepsen .
 	cd test/jepsen && go test -tags jepsen -count=1 -v -timeout 30m .
+
+# every fuzz target for FUZZTIME each (default 30s)
+FUZZTIME ?= 30s
+fuzz:
+	go test -run=^$$ -fuzz=FuzzAppendEntries -fuzztime=$(FUZZTIME) ./internal/raft
+	go test -run=^$$ -fuzz=FuzzUnwrapSnapshot -fuzztime=$(FUZZTIME) ./internal/raft
+	go test -run=^$$ -fuzz=FuzzApply -fuzztime=$(FUZZTIME) ./internal/kv
+	go test -run=^$$ -fuzz=FuzzRestore -fuzztime=$(FUZZTIME) ./internal/kv
 
 # promtool checks the alert rules and runs their unit tests
 alerts-test:
