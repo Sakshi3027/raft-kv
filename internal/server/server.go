@@ -6,19 +6,23 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 type Server struct {
 	kvpb.UnimplementedKVServer
 
-	node        *raft.Node
-	fsm         *kv.FSM
+	node *raft.Node
+	fsm  *kv.FSM
+
+	hintsMu     sync.Mutex
 	clientAddrs map[string]string // node id -> client api address, for leader hints
 	timeout     time.Duration
 	metrics     *metrics.Metrics // nil = not recorded
@@ -42,7 +46,22 @@ func (s *Server) record(op string, start time.Time, st kvpb.Status, err error) {
 }
 
 func (s *Server) leaderHint() string {
-	return s.clientAddrs[s.node.Status().Leader]
+	leader := s.node.Status().Leader
+	s.hintsMu.Lock()
+	defer s.hintsMu.Unlock()
+	return s.clientAddrs[leader]
+}
+
+// SetMembers updates the addresses used in leader hints after a membership
+// change. it's called from raft with its lock held, so it only touches ours.
+func (s *Server) SetMembers(members []*raftpb.Member) {
+	s.hintsMu.Lock()
+	defer s.hintsMu.Unlock()
+	for _, m := range members {
+		if m.ClientAddr != "" {
+			s.clientAddrs[m.Id] = m.ClientAddr
+		}
+	}
 }
 
 func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {

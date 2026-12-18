@@ -54,6 +54,34 @@ func (c *Client) client(peer string) (raftpb.RaftClient, error) {
 	return raftpb.NewRaftClient(conn), nil
 }
 
+// SetPeers swaps in a new peer list after a membership change. members
+// with no raft address (from an old bootstrap config) keep what we had.
+func (c *Client) SetPeers(members []*raftpb.Member, self string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keep := map[string]bool{}
+	for _, m := range members {
+		if m.Id == self {
+			continue
+		}
+		keep[m.Id] = true
+		if m.RaftAddr == "" || m.RaftAddr == c.addrs[m.Id] {
+			continue
+		}
+		c.addrs[m.Id] = m.RaftAddr
+		if conn, ok := c.conns[m.Id]; ok { // address changed, reconnect
+			conn.Close()
+			delete(c.conns, m.Id)
+		}
+	}
+	for id, conn := range c.conns {
+		if !keep[id] {
+			conn.Close()
+			delete(c.conns, id)
+		}
+	}
+}
+
 func (c *Client) RequestVote(ctx context.Context, peer string, req *raftpb.RequestVoteRequest) (*raftpb.RequestVoteResponse, error) {
 	cl, err := c.client(peer)
 	if err != nil {

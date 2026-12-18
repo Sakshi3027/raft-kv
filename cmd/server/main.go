@@ -3,6 +3,9 @@
 //	raft-kv -id n1 -raft-addr :7001 -client-addr :8001 \
 //	  -peers n2=localhost:7002=localhost:8002,n3=localhost:7003=localhost:8003 \
 //	  -data ./data/n1
+//
+// to add a node to a running cluster, start it with -join and then run
+// raftctl add-node <id> <raft addr> <client addr> against the cluster.
 package main
 
 import (
@@ -28,6 +31,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 func main() {
@@ -39,30 +43,50 @@ func main() {
 	snapEvery := flag.Uint64("snapshot-every", 1000, "snapshot after this many applied entries, 0 = never")
 	metricsAddr := flag.String("metrics-addr", ":9001", "listen address for /metrics and /healthz, empty = off")
 	advertise := flag.String("advertise-client", "", "client address to hand out in leader hints (default: -client-addr)")
+	advertiseRaft := flag.String("advertise-raft", "", "raft address other nodes should dial (default: -raft-addr)")
+	join := flag.Bool("join", false, "start empty and wait to be added with raftctl add-node")
 	flag.Parse()
 	if *advertise == "" {
 		*advertise = advertiseAddr(*clientAddr)
 	}
+	if *advertiseRaft == "" {
+		*advertiseRaft = advertiseAddr(*raftAddr)
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("node", *id)
-	if err := run(log, *id, *raftAddr, *clientAddr, *advertise, *peersFlag, *dataDir, *snapEvery, *metricsAddr); err != nil {
+	o := options{
+		id: *id, raftAddr: *raftAddr, clientAddr: *clientAddr, advertise: *advertise,
+		advertiseRaft: *advertiseRaft, peers: *peersFlag, dataDir: *dataDir,
+		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join,
+	}
+	if err := run(log, o); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, id, raftAddr, clientAddr, advertise, peersFlag, dataDir string, snapEvery uint64, metricsAddr string) error {
+type options struct {
+	id, raftAddr, clientAddr, advertise, advertiseRaft string
+	peers, dataDir, metricsAddr                        string
+	snapEvery                                          uint64
+	join                                               bool
+}
+
+func run(log *slog.Logger, o options) error {
+	id, raftAddr, clientAddr, dataDir := o.id, o.raftAddr, o.clientAddr, o.dataDir
 	if id == "" {
 		return fmt.Errorf("-id is required")
 	}
-	raftAddrs, clientAddrs, err := parsePeers(peersFlag)
+	raftAddrs, clientAddrs, err := parsePeers(o.peers)
 	if err != nil {
 		return err
 	}
-	clientAddrs[id] = advertise
+	clientAddrs[id] = o.advertise
 	var peerIDs []string
+	members := []*raftpb.Member{{Id: id, RaftAddr: o.advertiseRaft, ClientAddr: o.advertise}}
 	for p := range raftAddrs {
 		peerIDs = append(peerIDs, p)
+		members = append(members, &raftpb.Member{Id: p, RaftAddr: raftAddrs[p], ClientAddr: clientAddrs[p]})
 	}
 
 	raftDir, kvDir := "", ""
@@ -91,9 +115,18 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, advertise, peersFlag, dataD
 	defer trans.Close()
 	cfg := raft.DefaultConfig(id, peerIDs)
 	cfg.Storage = raftStore
+	cfg.Members = members
+	cfg.Join = o.join
+	var srv *server.Server
+	cfg.OnMembership = func(ms []*raftpb.Member) {
+		trans.SetPeers(ms, id)
+		if srv != nil {
+			srv.SetMembers(ms)
+		}
+	}
 	node := raft.NewNode(cfg, trans)
 	fsm := kv.NewFSM(store)
-	fsm.EnableSnapshots(node, snapEvery)
+	fsm.EnableSnapshots(node, o.snapEvery)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -111,7 +144,8 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, advertise, peersFlag, dataD
 	transport.RegisterRaft(raftSrv, node)
 	kvSrv := grpc.NewServer()
 	m := metrics.New(id)
-	kvpb.RegisterKVServer(kvSrv, server.New(node, fsm, clientAddrs).WithMetrics(m))
+	srv = server.New(node, fsm, clientAddrs).WithMetrics(m)
+	kvpb.RegisterKVServer(kvSrv, srv)
 
 	for addr, srv := range map[string]*grpc.Server{raftAddr: raftSrv, clientAddr: kvSrv} {
 		lis, err := net.Listen("tcp", addr)
@@ -129,7 +163,7 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, advertise, peersFlag, dataD
 		"term", st.Term, "last_index", st.LastIndex, "snapshot", st.SnapIndex)
 	go logChanges(ctx, log, node)
 
-	if metricsAddr != "" {
+	if metricsAddr := o.metricsAddr; metricsAddr != "" {
 		go m.Watch(ctx, node, 250*time.Millisecond)
 		msrv := &http.Server{Addr: metricsAddr, Handler: m.Handler()}
 		go func() {
