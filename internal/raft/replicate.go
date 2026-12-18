@@ -35,6 +35,11 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 		return false
 	}
 	next := n.nextIndex[peer]
+	if next <= n.snapIndex {
+		// what they need is already compacted away
+		n.mu.Unlock()
+		return n.sendSnapshot(peer, term)
+	}
 	prev := next - 1
 	req := &raftpb.AppendEntriesRequest{
 		Term:         term,

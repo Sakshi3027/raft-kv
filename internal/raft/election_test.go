@@ -51,6 +51,14 @@ func (t *memTransport) AppendEntries(_ context.Context, peer string, req *raftpb
 	return n.HandleAppendEntries(req), nil
 }
 
+func (t *memTransport) InstallSnapshot(_ context.Context, peer string, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
+	n, err := t.net.target(t.from, peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleInstallSnapshot(req), nil
+}
+
 type cluster struct {
 	t     *testing.T
 	net   *memNet

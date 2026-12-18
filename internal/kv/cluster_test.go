@@ -49,6 +49,14 @@ func (t tr) AppendEntries(_ context.Context, peer string, req *raftpb.AppendEntr
 	return n.HandleAppendEntries(req), nil
 }
 
+func (t tr) InstallSnapshot(_ context.Context, peer string, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
+	n, err := t.get(peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleInstallSnapshot(req), nil
+}
+
 type replica struct {
 	node *raft.Node
 	fsm  *FSM

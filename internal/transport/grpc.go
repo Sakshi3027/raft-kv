@@ -60,6 +60,14 @@ func (c *Client) AppendEntries(ctx context.Context, peer string, req *raftpb.App
 	return cl.AppendEntries(ctx, req)
 }
 
+func (c *Client) InstallSnapshot(ctx context.Context, peer string, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
+	cl, err := c.client(peer)
+	if err != nil {
+		return nil, err
+	}
+	return cl.InstallSnapshot(ctx, req)
+}
+
 func (c *Client) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -86,6 +94,10 @@ func (s *Server) RequestVote(_ context.Context, req *raftpb.RequestVoteRequest) 
 
 func (s *Server) AppendEntries(_ context.Context, req *raftpb.AppendEntriesRequest) (*raftpb.AppendEntriesResponse, error) {
 	return s.node.HandleAppendEntries(req), nil
+}
+
+func (s *Server) InstallSnapshot(_ context.Context, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
+	return s.node.HandleInstallSnapshot(req), nil
 }
 
 var _ raft.Transport = (*Client)(nil)
