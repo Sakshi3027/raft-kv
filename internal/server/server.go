@@ -1,5 +1,5 @@
 // Package server is the client facing grpc api. every request goes through
-// the raft leader, followers just point the client at it.
+// the raft leader of the key's group, other nodes just point the client at it.
 package server
 
 import (
@@ -12,15 +12,21 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
+	"github.com/Sakshi3027/raft-kv/internal/shard"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
+// Group is one raft group and the state machine it drives
+type Group struct {
+	Node *raft.Node
+	FSM  *kv.FSM
+}
+
 type Server struct {
 	kvpb.UnimplementedKVServer
 
-	node *raft.Node
-	fsm  *kv.FSM
+	groups []Group // index = group id
 
 	hintsMu     sync.Mutex
 	clientAddrs map[string]string // node id -> client api address, for leader hints
@@ -28,12 +34,22 @@ type Server struct {
 	metrics     *metrics.Metrics // nil = not recorded
 }
 
+// New serves a single raft group
 func New(node *raft.Node, fsm *kv.FSM, clientAddrs map[string]string) *Server {
+	return NewSharded([]Group{{Node: node, FSM: fsm}}, clientAddrs)
+}
+
+// NewSharded serves several raft groups, keys spread over them by shard.For
+func NewSharded(groups []Group, clientAddrs map[string]string) *Server {
 	hints := make(map[string]string, len(clientAddrs)) // ours, SetMembers writes to it
 	for id, addr := range clientAddrs {
 		hints[id] = addr
 	}
-	return &Server{node: node, fsm: fsm, clientAddrs: hints, timeout: 2 * time.Second}
+	return &Server{groups: groups, clientAddrs: hints, timeout: 2 * time.Second}
+}
+
+func (s *Server) groupFor(key string) Group {
+	return s.groups[shard.For(key, len(s.groups))]
 }
 
 func (s *Server) WithMetrics(m *metrics.Metrics) *Server {
@@ -49,8 +65,8 @@ func (s *Server) record(op string, start time.Time, st kvpb.Status, err error) {
 	s.metrics.Observe(op, status, time.Since(start))
 }
 
-func (s *Server) leaderHint() string {
-	leader := s.node.Status().Leader
+func (s *Server) leaderHint(g Group) string {
+	leader := g.Node.Status().Leader
 	s.hintsMu.Lock()
 	defer s.hintsMu.Unlock()
 	return s.clientAddrs[leader]
@@ -70,54 +86,56 @@ func (s *Server) SetMembers(members []*raftpb.Member) {
 
 func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
 	start := time.Now()
-	st, err := s.write(ctx, &kvpb.Command{
+	g := s.groupFor(req.Key)
+	st, err := s.write(ctx, g, &kvpb.Command{
 		Op: kvpb.Command_PUT, Key: req.Key, Value: req.Value, ClientId: req.ClientId, Seq: req.Seq,
 	})
 	s.record("put", start, st, err)
 	if err != nil {
 		return nil, err
 	}
-	return &kvpb.PutResponse{Status: st, LeaderHint: s.hintIf(st)}, nil
+	return &kvpb.PutResponse{Status: st, LeaderHint: s.hintIf(g, st)}, nil
 }
 
 func (s *Server) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
 	start := time.Now()
-	st, err := s.write(ctx, &kvpb.Command{
+	g := s.groupFor(req.Key)
+	st, err := s.write(ctx, g, &kvpb.Command{
 		Op: kvpb.Command_DELETE, Key: req.Key, ClientId: req.ClientId, Seq: req.Seq,
 	})
 	s.record("delete", start, st, err)
 	if err != nil {
 		return nil, err
 	}
-	return &kvpb.DeleteResponse{Status: st, LeaderHint: s.hintIf(st)}, nil
+	return &kvpb.DeleteResponse{Status: st, LeaderHint: s.hintIf(g, st)}, nil
 }
 
-func (s *Server) hintIf(st kvpb.Status) string {
+func (s *Server) hintIf(g Group, st kvpb.Status) string {
 	if st == kvpb.Status_NOT_LEADER {
-		return s.leaderHint()
+		return s.leaderHint(g)
 	}
 	return ""
 }
 
 // write proposes cmd and waits for it to be applied
-func (s *Server) write(ctx context.Context, cmd *kvpb.Command) (kvpb.Status, error) {
+func (s *Server) write(ctx context.Context, g Group, cmd *kvpb.Command) (kvpb.Status, error) {
 	b, err := kv.EncodeCommand(cmd)
 	if err != nil {
 		return 0, err
 	}
-	index, term, ok := s.node.Propose(b)
+	index, term, ok := g.Node.Propose(b)
 	if !ok {
 		return kvpb.Status_NOT_LEADER, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	applied, err := s.fsm.WaitApplied(ctx, index)
+	applied, err := g.FSM.WaitApplied(ctx, index)
 	if err != nil {
 		return kvpb.Status_TIMEOUT, nil
 	}
 	if applied == 0 { // was applied before we started waiting
-		applied, _ = s.node.CommittedTerm(index)
+		applied, _ = g.Node.CommittedTerm(index)
 	}
 	// someone else's entry took this slot (we lost leadership before it
 	// committed). ours is gone, client should retry.
@@ -141,26 +159,27 @@ func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (resp *kvpb.GetR
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
+	g := s.groupFor(req.Key)
 	var readIndex uint64
 	if req.AllowFollower {
-		readIndex, err = s.node.FollowerReadIndex(ctx)
+		readIndex, err = g.Node.FollowerReadIndex(ctx)
 		if err != nil {
 			return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
 		}
 	} else {
-		readIndex, err = s.node.ReadIndex(ctx)
+		readIndex, err = g.Node.ReadIndex(ctx)
 	}
 	if errors.Is(err, raft.ErrNotLeader) {
-		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint()}, nil
+		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint(g)}, nil
 	}
 	if err != nil {
 		return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
 	}
-	if _, err := s.fsm.WaitApplied(ctx, readIndex); err != nil {
+	if _, err := g.FSM.WaitApplied(ctx, readIndex); err != nil {
 		return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
 	}
 
-	value, found, err := s.fsm.Store().Get(req.Key)
+	value, found, err := g.FSM.Store().Get(req.Key)
 	if err != nil {
 		return nil, err
 	}
