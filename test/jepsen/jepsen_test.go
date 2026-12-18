@@ -70,6 +70,7 @@ type config struct {
 	name          string
 	leases        bool
 	followerReads bool
+	shards        int
 }
 
 func TestJepsen(t *testing.T) {
@@ -80,6 +81,7 @@ func TestJepsen(t *testing.T) {
 	for _, cfg := range []config{
 		{name: "readindex"},
 		{name: "lease-follower", leases: true, followerReads: true},
+		{name: "sharded", shards: 4},
 	} {
 		t.Run(cfg.name, func(t *testing.T) { run(t, cfg, dur) })
 	}
@@ -107,7 +109,7 @@ func (r *recorder) note(start int64, what string) {
 }
 
 func run(t *testing.T, cfg config, dur time.Duration) {
-	c := Up(t, Options{Nodes: 5, LeaseReads: cfg.leases})
+	c := Up(t, Options{Nodes: 5, LeaseReads: cfg.leases, Shards: cfg.shards})
 	waitForLeader(t, c)
 
 	keys := []string{"a", "b", "c", "d", "e"}
@@ -292,7 +294,12 @@ func findLeader(c *Cluster) string {
 	defer cl.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	_, leader, err := cl.Members(ctx)
+	// with several raft groups, go after a random group's leader
+	n, err := cl.Shards(ctx)
+	if err != nil {
+		return ""
+	}
+	_, leader, err := cl.MembersOf(ctx, rand.N(n))
 	if err != nil {
 		return ""
 	}

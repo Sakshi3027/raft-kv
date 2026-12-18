@@ -32,6 +32,7 @@ type Cluster struct {
 type Options struct {
 	Nodes      int
 	LeaseReads bool
+	Shards     int // raft groups per node, 0 = 1
 }
 
 // Up writes a compose file for the options and starts it
@@ -63,6 +64,9 @@ func Up(t *testing.T, o Options) *Cluster {
 			"-peers", strings.Join(peers, ",")}
 		if o.LeaseReads {
 			cmd = append(cmd, "-lease-reads")
+		}
+		if o.Shards > 1 {
+			cmd = append(cmd, "-shards", fmt.Sprint(o.Shards))
 		}
 		fmt.Fprintf(&b, "  %s:\n    image: %s\n    container_name: %s-%s\n", id, image, c.project, id)
 		fmt.Fprintf(&b, "    cap_add: [NET_ADMIN]\n")
