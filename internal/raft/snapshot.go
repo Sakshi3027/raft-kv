@@ -62,8 +62,10 @@ func (n *Node) sendSnapshot(peer string, term uint64) bool {
 	}
 	n.mu.Unlock()
 
-	// snapshots can be big, give them more time than a heartbeat
-	ctx, cancel := context.WithTimeout(context.Background(), 10*n.cfg.HeartbeatInterval)
+	// snapshots can be big. a fixed timeout means a big enough one never
+	// makes it, so allow a second per 8MB on top of the normal rpc timeout
+	timeout := max(n.cfg.RPCTimeout, 10*n.cfg.HeartbeatInterval) + time.Duration(len(req.Data)/(8<<20))*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	resp, err := n.trans.InstallSnapshot(ctx, peer, req)
 	if err != nil {

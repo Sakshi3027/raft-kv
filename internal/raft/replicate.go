@@ -50,7 +50,13 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 	n.mu.Unlock()
 
 	sent := time.Now() // the lease counts from when we sent, not when they answered
-	ctx, cancel := context.WithTimeout(context.Background(), n.cfg.HeartbeatInterval)
+	timeout := n.cfg.HeartbeatInterval
+	if len(req.Entries) > 0 && n.cfg.RPCTimeout > timeout {
+		// giving up early here means the follower did the write and we
+		// never hear about it, so the same batch goes out again and again
+		timeout = n.cfg.RPCTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	resp, err := n.trans.AppendEntries(ctx, peer, req)
 	if err != nil {

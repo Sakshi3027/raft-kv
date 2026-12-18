@@ -44,6 +44,11 @@ type Config struct {
 	// assumes clocks don't drift apart by more than LeaseSafety.
 	LeaseReads bool
 
+	// RPCTimeout bounds an AppendEntries that carries entries. it has to
+	// cover a follower writing and fsyncing a whole batch, which can take a
+	// lot longer than a heartbeat. empty heartbeats still use HeartbeatInterval.
+	RPCTimeout time.Duration
+
 	// Group is this node's raft group when one process hosts several. it's
 	// stamped on every rpc so the receiving side knows which node it's for.
 	Group       uint32
@@ -74,6 +79,7 @@ func DefaultConfig(id string, peers []string) Config {
 		ElectionTimeoutMax: 300 * time.Millisecond,
 		HeartbeatInterval:  50 * time.Millisecond,
 		MaxBatch:           512,
+		RPCTimeout:         time.Second,
 	}
 }
 
