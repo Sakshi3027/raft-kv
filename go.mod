@@ -3,6 +3,7 @@ module github.com/Sakshi3027/raft-kv
 go 1.26.0
 
 require (
+	github.com/anishathalye/porcupine v1.3.1
 	github.com/dgraph-io/badger/v4 v4.9.6
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
