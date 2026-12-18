@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
@@ -16,14 +18,32 @@ func (n *Node) Snapshot(index uint64, data []byte) {
 		return
 	}
 	term := n.termAt(index)
+	members, _ := n.membersAt(index) // has to be read before the log goes
+	env := wrapSnapshot(members, data)
 	// snapshot first, then delete the log. a crash in between just
 	// leaves some extra entries that load() skips.
 	n.diskWrite(false, func(s Storage) {
-		must("save snapshot", s.SaveSnapshot(index, term, data))
+		must("save snapshot", s.SaveSnapshot(index, term, env))
 		must("compact log", s.CompactLog(index))
 	})
 	n.compactTo(index, term)
-	n.snapData = data
+	n.snapData, n.snapMembers = env, members
+}
+
+// raft keeps the config next to the state machine's bytes, so a node that
+// loads a snapshot also knows who's in the cluster
+func wrapSnapshot(members []*raftpb.Member, data []byte) []byte {
+	b, err := proto.Marshal(&raftpb.SnapshotEnvelope{Membership: &raftpb.Membership{Members: members}, Data: data})
+	must("encode snapshot", err)
+	return b
+}
+
+func unwrapSnapshot(b []byte) ([]*raftpb.Member, []byte, error) {
+	env := &raftpb.SnapshotEnvelope{}
+	if err := proto.Unmarshal(b, env); err != nil {
+		return nil, nil, err
+	}
+	return env.GetMembership().GetMembers(), env.Data, nil
 }
 
 func (n *Node) sendSnapshot(peer string, term uint64) bool {
@@ -104,11 +124,14 @@ func (n *Node) HandleInstallSnapshot(req *raftpb.InstallSnapshotRequest) *raftpb
 		n.persistedIndex = idx
 		n.diskWrite(true, func(s Storage) { must("clear log", s.TruncateLog(0)) })
 	}
-	n.snapData = req.Data
+	members, inner, err := unwrapSnapshot(req.Data)
+	must("decode snapshot", err)
+	n.snapData, n.snapMembers = req.Data, members
+	n.recomputeMembers()
 
 	n.setCommitIndex(max(n.commitIndex, idx))
 	n.lastApplied = idx
-	n.pendingSnap = req.Data
+	n.pendingSnap = inner
 	n.applyCond.Broadcast()
 	return resp
 }

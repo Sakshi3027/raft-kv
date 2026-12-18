@@ -67,10 +67,14 @@ func (n *Node) load() error {
 		n.recomputeMembers()
 	}()
 	if snapIndex > 0 {
-		n.snapIndex, n.snapTerm, n.snapData = snapIndex, snapTerm, snapData
+		members, inner, err := unwrapSnapshot(snapData)
+		if err != nil {
+			return fmt.Errorf("decode snapshot: %w", err)
+		}
+		n.snapIndex, n.snapTerm, n.snapData, n.snapMembers = snapIndex, snapTerm, snapData, members
 		// the snapshot only ever holds committed entries
 		n.commitIndex, n.lastApplied = snapIndex, snapIndex
-		n.pendingSnap = snapData
+		n.pendingSnap = inner
 	}
 	return nil
 }
