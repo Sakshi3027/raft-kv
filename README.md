@@ -2,196 +2,206 @@
 
 [![ci](https://github.com/Sakshi3027/raft-kv/actions/workflows/ci.yml/badge.svg)](https://github.com/Sakshi3027/raft-kv/actions/workflows/ci.yml)
 
-a key-value store in go that stays consistent across nodes using raft.
+**A distributed key-value store in Go that stays correct when machines fail.** raft-kv runs a cluster of 3 or 5 nodes that elect a leader, replicate every write to a majority before acknowledging it, and keep serving linearizable reads and writes through crashes, restarts and network partitions. Raft is implemented from scratch, with no consensus library.
 
-i built this to actually understand how consensus works instead of just reading the paper. 3 or 5 nodes, one gets elected leader, every write has to reach a majority before it's acked, and the cluster keeps working when nodes die or the network splits. raft is written from scratch, no raft library.
+It starts from a question the Raft paper answers on a whiteboard but rarely in code: *what actually happens to a write if the leader dies halfway through it?*
 
-![architecture](docs/images/architecture.png)
+![Architecture: the cluster, and what runs inside one node](docs/images/architecture.png)
 
-what's in it:
+| | |
+|---|---|
+| ![Three nodes start and elect a leader](docs/images/cluster-startup.png) | ![The leader is killed during a write loop](docs/images/failover.png) |
+| Three nodes start, elect a leader, and the CLI finds it on its own. | The leader is killed mid write loop. A new one takes over and the writes keep going. |
+| ![Chaos test suite passing](docs/images/chaos-tests.png) | ![Term graph before and after pre-vote](docs/images/prevote-before-after.png) |
+| Crashes, partitions and a nemesis, checked for linearizability. | A bug the Prometheus graphs caught, and the same test after the fix. |
 
-- leader election with **pre-vote**, log replication with fast backtracking, the section 5.4.2 commit rule
-- linearizable reads with **ReadIndex** (+ a no-op entry from every new leader), no stale reads from a cut off leader
-- term, vote and log **synced to disk** before replying, **snapshots** + InstallSnapshot for followers that fall behind
-- **exactly once writes**: client id + sequence number, dedup table survives snapshots
-- a **fault injection harness** + chaos test with a **porcupine linearizability check**
-- **prometheus** metrics, **docker compose**, a load generator and benchmarks
+## What it guarantees
 
-the full reasoning behind each piece is in [docs/design.md](docs/design.md).
+| Situation | What happens |
+|---|---|
+| The leader crashes in the middle of writes | The survivors elect a new leader in a fraction of a second. Every write that got an OK is still there. |
+| The leader gets cut off from the cluster | It can no longer commit or serve reads. The majority moves on, and the old leader steps down when the network heals. |
+| The cluster splits in two | Only the side with a majority makes progress. The other side catches up after the split heals. |
+| A node restarts | It reloads its term, vote, log and latest snapshot from disk and rejoins without disrupting the leader. |
+| A node falls far behind | The leader sends it a snapshot instead of log entries that were already compacted. |
+| A client retries a write that already went through | The write is applied once. |
 
-## stack
+Every read and write is linearizable: all clients see one history, as if there were a single copy of the data.
 
-- go
-- grpc + protobuf for node-to-node and client calls
-- badgerdb for storage
-- `go test -race` + my own fault injection harness
-- docker compose + prometheus
-- porcupine for linearizability checking
+## Results
 
-## quickstart
+**Correctness** (all from the fault injection suite in [`test/fault`](test/fault), run under the race detector in CI on every push)
 
-needs go 1.26+.
+| Test | Result |
+|---|---|
+| Leader killed twice during nonstop writes from 4 clients | 0 lost out of roughly 1,300 acknowledged writes |
+| Leader isolated from the cluster | No commits or reads on the isolated side, its uncommitted write discarded after heal |
+| 5-node cluster split 2 vs 3 | Minority makes no progress, catches up after heal |
+| 10% message loss plus random latency | Slower, still correct |
+| Chaos: random kills, restarts, partitions and leader isolation | Every history of roughly 4,000 to 5,000 operations checked linearizable by porcupine |
+| Checker sanity: reads deliberately broken to skip ReadIndex | Flagged as not linearizable |
+| Two leaders in the same term | Never observed, a monitor checks this throughout every fault test |
 
-```
-make cluster          # 3 nodes on localhost, ctrl-c to stop
-```
+**Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
-in another terminal (`make cluster` already built raftctl into `bin/`):
+![Throughput and p99 write latency, 3 vs 5 nodes](docs/images/benchmarks.png)
 
-```
-./bin/raftctl put user:1 sakshi
-./bin/raftctl get user:1
-./bin/raftctl delete user:1
-```
-
-you can point raftctl at any node (`-addrs localhost:8003`), followers just send it to the leader. kill whichever node is leader and the next command still works, the other two elect a new one in a few hundred ms.
-
-## demo
-
-![cluster startup](docs/images/cluster-startup.png)
-
-n2 wins the first election, the client finds it on its own, and the get through n3 (a follower) still returns the right value.
-
-## how a request flows
-
-- **write**: client -> leader -> appended to the leader's log -> sent to followers -> once a majority has it, it's committed -> applied to badger -> client gets OK
-- **read**: no log entry. the leader checks with a majority that it's still leader (readindex), waits until its store has applied up to that point, then reads. this is what stops a partitioned old leader from returning stale data
-- **follower gets a request**: replies NOT_LEADER with the leader's address, client retries there
-
-## run with docker
-
-```
-make cluster-up       # builds the image, starts n1-n3 + prometheus
-go build -o bin/raftctl ./cmd/client
-./bin/raftctl put user:1 sakshi
-make cluster-logs
-make cluster-down     # stops everything and deletes the volumes
-```
-
-each node has its own volume, so `docker compose -f deploy/docker-compose.yml stop n2` then `start n2` brings it back from disk and it catches up.
-
-## metrics
-
-every node serves `/metrics` (and `/healthz`). in docker that's localhost:9101-9103, locally with `make cluster` too. prometheus is on [localhost:9090](http://localhost:9090).
-
-| metric | what |
-| --- | --- |
-| `raft_term` | current term |
-| `raft_is_leader` | 1 on the leader, 0 everywhere else |
-| `raft_commit_index`, `raft_last_index`, `raft_snapshot_index` | where the log is |
-| `raft_term_changes_total` | goes up every time the node moves to a new term, so elections |
-| `kv_requests_total{op,status}` | requests by get/put/delete and ok/not_leader/timeout |
-| `kv_request_duration_seconds{op}` | latency histogram |
-
-some queries worth graphing: `raft_is_leader`, `raft_term`, `sum by (op) (rate(kv_requests_total{status="ok"}[10s]))`, and `histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{op="put"}[10s])))`.
-
-real prometheus, compose cluster under load. the leader container gets `docker kill`ed and started again 30s later: one leader change, throughput dips for a moment and recovers.
-
-![prometheus](docs/images/metrics.png)
-
-![raw metrics](docs/images/metrics-curl.png)
-
-### the bug the graphs found
-
-the first time I ran that exact test, `raft_term` jumped from 2 to 18 when the old leader came back, and leadership flipped twice. nothing in the tests had caught it. what happened: the restarted node couldn't hear the leader yet (grpc was still backing off on the reconnect), so it kept timing out and starting elections, each one with a higher term. when its vote requests finally landed, the healthy leader saw the higher term and stepped down.
-
-fix was pre-vote (raft thesis 9.6): before bumping its term a node asks "would you vote for me?", and anyone who heard from a leader recently says no. plus a shorter grpc reconnect backoff between peers. there's a test for it now (`TestRejoinDoesNotDisrupt`), which fails without pre-vote.
-
-![before and after pre-vote](docs/images/prevote-before-after.png)
-
-## failure testing
-
-`test/fault` runs real nodes (raft + kv + grpc + badger on disk) in one process, with a fake network in between that can drop, delay and partition raft messages. nodes can be killed and restarted from their data dir.
-
-```
-make chaos
-```
-
-- **leader crash during writes**: 4 clients write nonstop, the leader gets `kill`ed twice. every write that got an OK has to be readable after
-- **isolated leader**: the old leader still thinks it's in charge but can't commit or serve reads, the other two elect someone new, and once healed it steps down and its uncommitted write is gone
-- **2 vs 3 partition**: only the majority side makes progress, minority catches up after heal
-- **lossy network**: 10% drops + random latency, still works
-- **chaos**: 5 clients hit 4 keys while a nemesis randomly kills, restarts, partitions and isolates the leader for ~12s. every op gets recorded and the whole history is checked for linearizability with [porcupine](https://github.com/anishathalye/porcupine). also checks there were never two leaders in the same term
-
-I sanity checked the checker by breaking reads on purpose (skipping readindex): it flags the history as not linearizable. these tests also caught a real shutdown race where the store got closed while the apply loop was still writing to it.
-
-killing the leader of a live cluster, writes pause for ~250ms while n3 gets elected and then keep going:
-
-![failover](docs/images/failover.png)
-
-![chaos tests](docs/images/chaos-tests.png)
-
-## benchmarks
-
-```
-./bench/run.sh          # 3 node and 5 node cluster, 4 / 16 / 64 clients, 15s each
-python3 bench/plot.py   # -> docs/images/benchmarks.png
-```
-
-![benchmarks](docs/images/benchmarks.png)
-
-| nodes | clients | ops/sec | p50 write | p99 write | p99 read |
-| --- | --- | --- | --- | --- | --- |
+| Nodes | Clients | Ops/sec | p50 write | p99 write | p99 read |
+|---|---|---|---|---|---|
 | 3 | 4 | 2,586 | 1.6 ms | 4.9 ms | 3.9 ms |
 | 3 | 16 | 3,252 | 4.6 ms | 20.3 ms | 11.4 ms |
-| 3 | 64 | 3,945 | 14.2 ms | 62.7 ms | 52.8 ms |
+| 3 | 64 | 3,945 | 14.2 ms | 62.6 ms | 52.8 ms |
 | 5 | 4 | 1,865 | 2.2 ms | 5.4 ms | 4.7 ms |
 | 5 | 16 | 2,266 | 6.3 ms | 23.9 ms | 17.6 ms |
 | 5 | 64 | 2,045 | 25.9 ms | 78.3 ms | 80.0 ms |
 
-50% reads, 128 byte values, every write fsynced. all nodes ran on one 2 core VM, so the absolute numbers mostly say how fast two cores can fsync. the useful part is the comparison: 5 nodes is slower at every load because each write waits for 3 acks instead of 2. that's the price of surviving two failures instead of one. raw results are in `bench/results/`.
+- 5 nodes is slower at every load because each write waits for 3 acknowledgements instead of 2. That is the cost of surviving two failures instead of one.
+- Failover in a live cluster pauses writes for roughly a quarter of a second.
+- All nodes ran on one 2-core VM with every write fsynced, so the absolute numbers mostly measure that machine. The comparison is the useful part.
 
-## what's on disk
+## Architecture
 
-each node keeps two badger dbs under `-data`:
+A write, from the client to an OK:
 
-- `raft/` term, vote, log and the latest snapshot. written before the node replies to anything, so a crash can't make it forget a vote or an acked entry
-- `kv/` the actual data. this one gets wiped on start and rebuilt from the snapshot + the log after it, so a restart can't double-apply anything
-
-every `-snapshot-every` entries (default 1000) the kv state gets snapshotted and the raft log before that point is deleted. a follower that's been down long enough to need deleted entries gets the snapshot instead (InstallSnapshot).
-
-## layout
-
-```
-cmd/server         runs one node
-cmd/client         raftctl, small cli
-client/            go client lib (finds the leader, retries)
-proto/             grpc definitions
-internal/raft      election, pre-vote, replication, commit, readindex, snapshots
-internal/storage   term, vote, log on disk
-internal/kv        state machine + snapshots
-internal/transport grpc between nodes
-internal/server    client api, redirect to leader
-internal/metrics   prometheus stuff
-test/fault         kill / partition harness
-test/integration   real grpc nodes on localhost
-deploy/            compose + prometheus config
-bench/             load generator, run.sh, plot.py, results/
-docs/              design.md + images
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant L as Leader
+    participant F1 as Follower
+    participant F2 as Follower
+    C->>L: Put(key, value)
+    L->>L: append to log, fsync
+    par replicate
+        L->>F1: AppendEntries
+        L->>F2: AppendEntries
+    end
+    F1->>F1: check log matches, fsync
+    F1-->>L: ack
+    Note over L: majority has it, commit
+    L->>L: apply to the key-value store
+    L-->>C: OK
+    F2-->>L: ack (late is fine)
 ```
 
-## what's next
+A follower that receives a request answers NOT_LEADER with the leader's address, and the client retries there. Reads skip the log but still go through the leader, which first confirms with a majority that it is still in charge.
 
-- membership changes, so nodes can be added or removed without a restart
-- batching AppendEntries per peer, the biggest throughput win left
-- group commit (one fsync for many entries)
-- leader leases for reads without a heartbeat round
-- chunked snapshots
+## Key design decisions
 
-## regenerating protos
+- **Nothing is acknowledged until it is on disk on a majority.** Term and vote are saved before answering a vote request, and log entries are saved before a follower acks. A node that crashes and comes back can never vote twice in a term or forget an entry it agreed to.
+- **A leader only commits entries from its own term.** Older entries can sit on a majority and still be overwritten (section 5.4.2 of the paper). They commit along with a newer entry instead.
+- **Reads use ReadIndex, not the leader's local state.** A leader that was cut off still believes it leads. Before every read it confirms leadership with a majority, and every new leader commits an empty entry first so it knows what is committed.
+- **Pre-vote before every election.** A node asks "would you vote for me?" before raising its term, and peers that hear from a healthy leader say no. A node coming back from a partition can't knock out a working leader.
+- **The key-value store is rebuilt on every start.** It is restored from the latest snapshot plus the log after it, so a restart can never apply a delete or an overwrite twice.
+- **Writes are applied exactly once.** Every write carries a client id and sequence number. The dedup table lives in the state machine and travels inside snapshots.
+- **Crash instead of continuing on a failed disk write.** Running on state that might not be durable can break safety. Restarting from what is on disk can't.
+- **Raft does not know about keys.** Log entries are opaque bytes, so Raft is tested on its own and the state machine is swappable.
 
+## Tech stack
+
+Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (linearizability checking), GitHub Actions.
+
+## Repository map
+
+| Folder | Contents |
+|---|---|
+| `internal/raft` | Elections, pre-vote, log replication, commit rule, ReadIndex, snapshots, InstallSnapshot |
+| `internal/storage` | Durable term, vote, log and snapshot on BadgerDB with synced writes |
+| `internal/kv` | The state machine: applies committed commands, dedups retries, snapshots and restores itself |
+| `internal/transport` | gRPC between nodes |
+| `internal/server` | Client-facing gRPC API with leader redirect and per-request metrics |
+| `internal/metrics` | Prometheus gauges, counters and latency histograms |
+| `client/` | Go client that finds the leader, retries and dedups |
+| `cmd/server`, `cmd/client` | The node binary and the `raftctl` CLI |
+| `test/fault` | Fault injection network, in-process cluster harness, crash, partition and chaos tests |
+| `test/integration` | Real gRPC nodes on localhost, including a full cluster restart |
+| `bench/` | Load generator, benchmark runner, plotting script and raw results |
+| `deploy/` | Docker Compose cluster and Prometheus config |
+| `docs/` | [Design notes](docs/design.md) and images |
+
+## Run it locally
+
+Requires Go 1.26+.
+
+```bash
+git clone https://github.com/Sakshi3027/raft-kv.git
+cd raft-kv
+make cluster                    # 3 nodes on localhost, ctrl-c to stop
 ```
+
+In another terminal:
+
+```bash
+./bin/raftctl put user:1 sakshi
+./bin/raftctl get user:1
+./bin/raftctl -addrs localhost:8003 get user:1    # a follower redirects to the leader
+```
+
+Kill whichever node is leading and the next command still works.
+
+**With Docker** (3 nodes plus Prometheus on [localhost:9090](http://localhost:9090)):
+
+```bash
+make cluster-up
+make cluster-logs
+make cluster-down               # also deletes the volumes
+```
+
+Each node keeps its data in its own volume, so a stopped container comes back from disk and catches up.
+
+## Observability
+
+Every node serves `/metrics` and `/healthz` (ports 9101 to 9103 locally and in Docker).
+
+| Metric | Meaning |
+|---|---|
+| `raft_term`, `raft_is_leader` | Current term and whether this node leads |
+| `raft_commit_index`, `raft_last_index`, `raft_snapshot_index` | Where the log is |
+| `raft_term_changes_total` | Elections, as seen by this node |
+| `kv_requests_total{op,status}` | Requests by operation and outcome |
+| `kv_request_duration_seconds{op}` | Latency histogram |
+
+![Prometheus during a leader kill and restart under load](docs/images/metrics.png)
+
+## Tests and benchmarks
+
+```bash
+make race          # every test with the race detector (42 tests)
+make chaos         # the full fault injection suite, about 30 seconds
+./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
+python3 bench/plot.py
+```
+
+## Notes from building it
+
+- **Prometheus found a bug the tests missed.** After a killed leader restarted under load, the term jumped from 2 to 18 and leadership changed twice. The restarted node couldn't reach the leader yet, kept starting elections with higher terms, and deposed a healthy leader. Pre-vote and a shorter gRPC reconnect backoff fixed it, and `TestRejoinDoesNotDisrupt` now fails without pre-vote.
+- **The first chaos test was too gentle.** Breaking reads on purpose only got caught reliably once the nemesis started isolating the current leader specifically. A checker that never fails proves nothing, so I tested it.
+- **The fault tests caught a shutdown race.** The store could close while committed entries were still being applied to it. Ordinary tests shut down calmly and never hit it.
+- **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
+
+## Known limitations
+
+- **No membership changes.** Cluster size is fixed at startup. Joint consensus is the next feature.
+- **One AppendEntries per proposal.** Entries are not batched per peer, and every entry is fsynced on its own. Batching and group commit are the biggest throughput wins left.
+- **Every read costs a heartbeat round.** Leader leases would remove it, at the price of trusting bounded clock drift.
+- **Snapshots go in one message.** Very large state would need chunked InstallSnapshot.
+- **Benchmarks ran on one 2-core VM.** Treat them as relative, not as production capacity.
+
+More on every decision and trade-off in [docs/design.md](docs/design.md).
+
+## Regenerating protos
+
+```bash
 make proto
 ```
 
-needs `protoc` (or `pip install grpcio-tools`), plus:
+Needs `protoc` (or `pip install grpcio-tools`), `protoc-gen-go` and `protoc-gen-go-grpc`.
 
-```
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-```
+## References
 
-## refs
+- [In Search of an Understandable Consensus Algorithm](https://raft.github.io/raft.pdf) (the Raft paper, extended version)
+- [Consensus: Bridging Theory and Practice](https://github.com/ongardie/dissertation) (Ongaro's thesis, for pre-vote)
+- [porcupine](https://github.com/anishathalye/porcupine)
 
-- [raft paper (extended version)](https://raft.github.io/raft.pdf)
-- [raft.github.io](https://raft.github.io/)
+## License
+
+MIT, see [LICENSE](LICENSE).
