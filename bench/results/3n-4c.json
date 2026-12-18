@@ -1,0 +1,25 @@
+{
+  "label": "3 nodes",
+  "nodes": 3,
+  "clients": 4,
+  "duration_s": 15,
+  "read_ratio": 0.5,
+  "value_size": 128,
+  "total_ops_per_sec": 2586.4,
+  "reads": {
+    "count": 19369,
+    "errors": 0,
+    "per_sec": 1291.2666666666667,
+    "p50_ms": 1.192,
+    "p95_ms": 2.39,
+    "p99_ms": 3.866
+  },
+  "writes": {
+    "count": 19427,
+    "errors": 0,
+    "per_sec": 1295.1333333333334,
+    "p50_ms": 1.61,
+    "p95_ms": 2.904,
+    "p99_ms": 4.925
+  }
+}
