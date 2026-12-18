@@ -73,7 +73,8 @@ func (n *Node) load() error {
 }
 
 // runPersister is the group commit loop. one fsync covers every entry that
-// was proposed since the last one.
+// was proposed since the last one, and it happens without holding n.mu, so
+// heartbeats, replication and reads keep going while the disk is busy.
 func (n *Node) runPersister() {
 	defer n.wg.Done()
 	for {
@@ -82,9 +83,30 @@ func (n *Node) runPersister() {
 			return
 		case <-n.persistKick:
 		}
+
 		n.mu.Lock()
-		if n.persistedIndex < n.lastIndex() {
-			n.flushLog()
+		if n.persistedIndex >= n.lastIndex() {
+			n.mu.Unlock()
+			continue
+		}
+		entries := n.entriesFrom(n.persistedIndex + 1)
+		target := n.lastIndex()
+		epoch := n.diskEpoch.Load()
+		n.mu.Unlock()
+
+		n.diskMu.Lock()
+		wrote := false
+		if n.diskEpoch.Load() == epoch { // log didn't change under us
+			if n.cfg.Storage != nil {
+				must("append log", n.cfg.Storage.AppendLog(entries))
+			}
+			wrote = true
+		}
+		n.diskMu.Unlock()
+
+		n.mu.Lock()
+		if wrote && n.diskEpoch.Load() == epoch && target > n.persistedIndex {
+			n.persistedIndex = target
 			if n.state == Leader {
 				n.advanceCommit()
 			}

@@ -16,12 +16,12 @@ func (n *Node) Snapshot(index uint64, data []byte) {
 		return
 	}
 	term := n.termAt(index)
-	if n.cfg.Storage != nil {
-		// snapshot first, then delete the log. a crash in between just
-		// leaves some extra entries that load() skips.
-		must("save snapshot", n.cfg.Storage.SaveSnapshot(index, term, data))
-		must("compact log", n.cfg.Storage.CompactLog(index))
-	}
+	// snapshot first, then delete the log. a crash in between just
+	// leaves some extra entries that load() skips.
+	n.diskWrite(false, func(s Storage) {
+		must("save snapshot", s.SaveSnapshot(index, term, data))
+		must("compact log", s.CompactLog(index))
+	})
 	n.compactTo(index, term)
 	n.snapData = data
 }
@@ -92,23 +92,17 @@ func (n *Node) HandleInstallSnapshot(req *raftpb.InstallSnapshotRequest) *raftpb
 		return resp // we already have this (or newer)
 	}
 
-	if n.cfg.Storage != nil {
-		must("save snapshot", n.cfg.Storage.SaveSnapshot(idx, term, req.Data))
-	}
+	n.diskWrite(true, func(s Storage) { must("save snapshot", s.SaveSnapshot(idx, term, req.Data)) })
 	// if we have the entry the snapshot ends at, everything after it is
 	// still good. otherwise our log is useless, drop all of it.
 	if idx <= n.lastIndex() && n.termAt(idx) == term {
 		n.compactTo(idx, term)
-		if n.cfg.Storage != nil {
-			must("compact log", n.cfg.Storage.CompactLog(idx))
-		}
+		n.diskWrite(false, func(s Storage) { must("compact log", s.CompactLog(idx)) })
 	} else {
 		n.log = nil
 		n.snapIndex, n.snapTerm = idx, term
 		n.persistedIndex = idx
-		if n.cfg.Storage != nil {
-			must("clear log", n.cfg.Storage.TruncateLog(0))
-		}
+		n.diskWrite(true, func(s Storage) { must("clear log", s.TruncateLog(0)) })
 	}
 	n.snapData = req.Data
 

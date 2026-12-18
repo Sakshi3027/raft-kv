@@ -3,6 +3,7 @@ package raft
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
@@ -74,6 +75,8 @@ type Node struct {
 
 	persistedIndex uint64 // highest index on our own disk
 	persistKick    chan struct{}
+	diskMu         sync.Mutex    // serializes log writes, see diskWrite
+	diskEpoch      atomic.Uint64 // bumped when the log changes in a way that voids pending writes
 
 	applyCh   chan ApplyMsg
 	applyCond *sync.Cond
@@ -170,6 +173,7 @@ func (n *Node) becomeFollower(term uint64) {
 	}
 	if n.state == Leader {
 		n.flushLog() // a follower's log is always fully on disk
+		n.diskEpoch.Add(1)
 	}
 	n.state = Follower
 }

@@ -49,17 +49,13 @@ func (n *Node) truncateFrom(index uint64) {
 	}
 	n.log = n.log[:index-n.snapIndex-1]
 	n.persistedIndex = min(n.persistedIndex, index-1)
-	if n.cfg.Storage != nil {
-		must("truncate log", n.cfg.Storage.TruncateLog(index))
-	}
+	n.diskWrite(true, func(s Storage) { must("truncate log", s.TruncateLog(index)) })
 }
 
 // appendEntries is on disk before it returns, so acking after it is safe
 func (n *Node) appendEntries(entries ...*raftpb.LogEntry) {
 	n.flushLog() // anything still in memory goes first, no gaps on disk
-	if n.cfg.Storage != nil {
-		must("append log", n.cfg.Storage.AppendLog(entries))
-	}
+	n.diskWrite(false, func(s Storage) { must("append log", s.AppendLog(entries)) })
 	n.log = append(n.log, entries...)
 	n.persistedIndex = n.lastIndex()
 }
@@ -76,15 +72,31 @@ func (n *Node) appendInMemory(entries ...*raftpb.LogEntry) {
 	}
 }
 
-// flushLog writes every entry that's only in memory, in one synced write
+// flushLog writes every entry that's only in memory, in one synced write.
+// caller holds n.mu, so this one blocks everything. the persister is the
+// normal path, this is for when we can't wait (stepping down, appends).
 func (n *Node) flushLog() {
 	if n.persistedIndex >= n.lastIndex() {
 		return
 	}
-	if n.cfg.Storage != nil {
-		must("append log", n.cfg.Storage.AppendLog(n.entriesFrom(n.persistedIndex+1)))
-	}
+	entries := n.entriesFrom(n.persistedIndex + 1)
+	n.diskWrite(false, func(s Storage) { must("append log", s.AppendLog(entries)) })
 	n.persistedIndex = n.lastIndex()
+}
+
+// diskWrite runs a log write under diskMu. lock order is always n.mu then
+// diskMu, the persister takes diskMu without n.mu. invalidate=true means the
+// in-memory log is changing in a way that makes any batch the persister is
+// about to write stale, so it bumps diskEpoch and the persister drops it.
+func (n *Node) diskWrite(invalidate bool, fn func(Storage)) {
+	n.diskMu.Lock()
+	defer n.diskMu.Unlock()
+	if invalidate {
+		n.diskEpoch.Add(1)
+	}
+	if n.cfg.Storage != nil {
+		fn(n.cfg.Storage)
+	}
 }
 
 // compactTo drops everything up to and including index from memory.
