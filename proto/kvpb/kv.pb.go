@@ -70,6 +70,52 @@ func (Status) EnumDescriptor() ([]byte, []int) {
 	return file_kv_proto_rawDescGZIP(), []int{0}
 }
 
+type Command_Op int32
+
+const (
+	Command_PUT    Command_Op = 0
+	Command_DELETE Command_Op = 1
+)
+
+// Enum value maps for Command_Op.
+var (
+	Command_Op_name = map[int32]string{
+		0: "PUT",
+		1: "DELETE",
+	}
+	Command_Op_value = map[string]int32{
+		"PUT":    0,
+		"DELETE": 1,
+	}
+)
+
+func (x Command_Op) Enum() *Command_Op {
+	p := new(Command_Op)
+	*p = x
+	return p
+}
+
+func (x Command_Op) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Command_Op) Descriptor() protoreflect.EnumDescriptor {
+	return file_kv_proto_enumTypes[1].Descriptor()
+}
+
+func (Command_Op) Type() protoreflect.EnumType {
+	return &file_kv_proto_enumTypes[1]
+}
+
+func (x Command_Op) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Command_Op.Descriptor instead.
+func (Command_Op) EnumDescriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{6, 0}
+}
+
 type GetRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
@@ -382,6 +428,84 @@ func (x *DeleteResponse) GetLeaderHint() string {
 	return ""
 }
 
+// what actually goes into the raft log. not part of the client api.
+type Command struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Op    Command_Op             `protobuf:"varint,1,opt,name=op,proto3,enum=kv.Command_Op" json:"op,omitempty"`
+	Key   string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	Value []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
+	// client_id + seq let us drop a retried request that already applied
+	ClientId      string `protobuf:"bytes,4,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	Seq           uint64 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Command) Reset() {
+	*x = Command{}
+	mi := &file_kv_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Command) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Command) ProtoMessage() {}
+
+func (x *Command) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Command.ProtoReflect.Descriptor instead.
+func (*Command) Descriptor() ([]byte, []int) {
+	return file_kv_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *Command) GetOp() Command_Op {
+	if x != nil {
+		return x.Op
+	}
+	return Command_PUT
+}
+
+func (x *Command) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *Command) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+func (x *Command) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *Command) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
 var File_kv_proto protoreflect.FileDescriptor
 
 const file_kv_proto_rawDesc = "" +
@@ -412,7 +536,17 @@ const file_kv_proto_rawDesc = "" +
 	"\x06status\x18\x01 \x01(\x0e2\n" +
 	".kv.StatusR\x06status\x12\x1f\n" +
 	"\vleader_hint\x18\x02 \x01(\tR\n" +
-	"leaderHint*-\n" +
+	"leaderHint\"\x9b\x01\n" +
+	"\aCommand\x12\x1e\n" +
+	"\x02op\x18\x01 \x01(\x0e2\x0e.kv.Command.OpR\x02op\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\x12\x1b\n" +
+	"\tclient_id\x18\x04 \x01(\tR\bclientId\x12\x10\n" +
+	"\x03seq\x18\x05 \x01(\x04R\x03seq\"\x19\n" +
+	"\x02Op\x12\a\n" +
+	"\x03PUT\x10\x00\x12\n" +
+	"\n" +
+	"\x06DELETE\x10\x01*-\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -435,32 +569,35 @@ func file_kv_proto_rawDescGZIP() []byte {
 	return file_kv_proto_rawDescData
 }
 
-var file_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_kv_proto_goTypes = []any{
 	(Status)(0),            // 0: kv.Status
-	(*GetRequest)(nil),     // 1: kv.GetRequest
-	(*GetResponse)(nil),    // 2: kv.GetResponse
-	(*PutRequest)(nil),     // 3: kv.PutRequest
-	(*PutResponse)(nil),    // 4: kv.PutResponse
-	(*DeleteRequest)(nil),  // 5: kv.DeleteRequest
-	(*DeleteResponse)(nil), // 6: kv.DeleteResponse
+	(Command_Op)(0),        // 1: kv.Command.Op
+	(*GetRequest)(nil),     // 2: kv.GetRequest
+	(*GetResponse)(nil),    // 3: kv.GetResponse
+	(*PutRequest)(nil),     // 4: kv.PutRequest
+	(*PutResponse)(nil),    // 5: kv.PutResponse
+	(*DeleteRequest)(nil),  // 6: kv.DeleteRequest
+	(*DeleteResponse)(nil), // 7: kv.DeleteResponse
+	(*Command)(nil),        // 8: kv.Command
 }
 var file_kv_proto_depIdxs = []int32{
 	0, // 0: kv.GetResponse.status:type_name -> kv.Status
 	0, // 1: kv.PutResponse.status:type_name -> kv.Status
 	0, // 2: kv.DeleteResponse.status:type_name -> kv.Status
-	1, // 3: kv.KV.Get:input_type -> kv.GetRequest
-	3, // 4: kv.KV.Put:input_type -> kv.PutRequest
-	5, // 5: kv.KV.Delete:input_type -> kv.DeleteRequest
-	2, // 6: kv.KV.Get:output_type -> kv.GetResponse
-	4, // 7: kv.KV.Put:output_type -> kv.PutResponse
-	6, // 8: kv.KV.Delete:output_type -> kv.DeleteResponse
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	1, // 3: kv.Command.op:type_name -> kv.Command.Op
+	2, // 4: kv.KV.Get:input_type -> kv.GetRequest
+	4, // 5: kv.KV.Put:input_type -> kv.PutRequest
+	6, // 6: kv.KV.Delete:input_type -> kv.DeleteRequest
+	3, // 7: kv.KV.Get:output_type -> kv.GetResponse
+	5, // 8: kv.KV.Put:output_type -> kv.PutResponse
+	7, // 9: kv.KV.Delete:output_type -> kv.DeleteResponse
+	7, // [7:10] is the sub-list for method output_type
+	4, // [4:7] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_kv_proto_init() }
@@ -473,8 +610,8 @@ func file_kv_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kv_proto_rawDesc), len(file_kv_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   6,
+			NumEnums:      2,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

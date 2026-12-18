@@ -47,3 +47,17 @@ message DeleteResponse {
   Status status = 1;
   string leader_hint = 2;
 }
+
+// what actually goes into the raft log. not part of the client api.
+message Command {
+  enum Op {
+    PUT = 0;
+    DELETE = 1;
+  }
+  Op op = 1;
+  string key = 2;
+  bytes value = 3;
+  // client_id + seq let us drop a retried request that already applied
+  string client_id = 4;
+  uint64 seq = 5;
+}
