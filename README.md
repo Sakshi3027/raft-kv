@@ -4,14 +4,16 @@
 
 **A distributed key-value store in Go that stays correct when machines fail.** raft-kv runs a cluster of 3 or 5 nodes that elect a leader, replicate every write to a majority before acknowledging it, and keep serving linearizable reads and writes through crashes, restarts and network partitions. Raft is implemented from scratch, with no consensus library.
 
-It starts from a question the Raft paper answers on a whiteboard but rarely in code: *what actually happens to a write if the leader dies halfway through it?*
+It starts from a question the Raft paper answers on a whiteboard but rarely in code: *what actually happens to a write if the leader dies halfway through it?* From there it grew into the rest of what a production store needs: batching and group commit, live membership changes, leader leases and follower reads, Multi-Raft sharding, and testing at four levels, from fuzzing single RPCs up to real containers with real network cuts.
+
+![Killing the leader of a live cluster under load, recorded from its metrics](docs/images/failover.gif)
 
 ![Architecture: the cluster, and what runs inside one node](docs/images/architecture.png)
 
 | | |
 |---|---|
-| ![Three nodes start and elect a leader](docs/images/cluster-startup.png) | ![The leader is killed during a write loop](docs/images/failover.png) |
-| Three nodes start, elect a leader, and the CLI finds it on its own. | The leader is killed mid write loop. A new one takes over and the writes keep going. |
+| ![Three nodes start and elect a leader](docs/images/cluster-startup.png) | ![Jepsen-style run against Docker containers](docs/images/jepsen.png) |
+| Three nodes start, elect a leader, and the CLI finds it on its own. | Five containers, iptables partitions, kill -9 and frozen leaders, every history checked. |
 | ![Chaos test suite passing](docs/images/chaos-tests.png) | ![Term graph before and after pre-vote](docs/images/prevote-before-after.png) |
 | Crashes, partitions and a nemesis, checked for linearizability. | A bug the Prometheus graphs caught, and the same test after the fix. |
 
@@ -50,6 +52,7 @@ Every read and write is linearizable: all clients see one history, as if there w
 | Simulator sanity: leases made 20x too long | Flagged as not linearizable |
 | Jepsen-style run: 5 Docker containers, iptables partitions, leader isolation, kill -9, frozen leaders, slow links | Every history linearizable, about 93,000 ops in a minute with ReadIndex and 33,000 with leases + follower reads |
 | Same run with leases made 20x too long | Caught: a leader frozen with `docker pause` wakes up and serves a stale read |
+| Fuzzing AppendEntries sequences, snapshot decoding, apply and restore | Found two log-corruption holes and a poison-pill key, all fixed. About 300,000 AppendEntries sequences a minute, clean since |
 
 **Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
@@ -116,7 +119,23 @@ sequenceDiagram
     F2-->>L: ack (late is fine)
 ```
 
-A follower that receives a request answers NOT_LEADER with the leader's address, and the client retries there. Reads skip the log but still go through the leader, which first confirms with a majority that it is still in charge.
+A follower that receives a request answers NOT_LEADER with the leader's address, and the client retries there. Reads skip the log but still go through the leader, which first confirms with a majority that it is still in charge (or, with leases on, trusts a recent majority ack).
+
+With sharding, one process runs several of these raft groups side by side:
+
+```mermaid
+flowchart LR
+    C[Client] -->|"key -> group by hash"| API
+    subgraph node [one raft-kv process]
+        API[KV API] --> G0[group 0: log, store, state machine]
+        API --> G1[group 1]
+        API --> G2[group 2]
+        G0 & G1 & G2 --> T[shared gRPC transport]
+    end
+    T <-->|"AppendEntries{group: 1}"| P[peers]
+```
+
+Each group elects its own leader, so leadership spreads across the nodes. With `-replicas`, each group only lives on some of them.
 
 ## Key design decisions
 
@@ -214,13 +233,27 @@ Every node serves `/metrics` and `/healthz` (ports 9101 to 9103 locally and in D
 
 | Metric | Meaning |
 |---|---|
-| `raft_term`, `raft_is_leader` | Current term and whether this node leads |
+| `raft_term{group}`, `raft_is_leader{group}` | Current term and whether this node leads, per raft group |
 | `raft_commit_index`, `raft_last_index`, `raft_snapshot_index` | Where the log is |
 | `raft_term_changes_total` | Elections, as seen by this node |
 | `kv_requests_total{op,status}` | Requests by operation and outcome |
 | `kv_request_duration_seconds{op}` | Latency histogram |
 
-![Prometheus during a leader kill and restart under load](docs/images/metrics.png)
+`make cluster-up` also starts Grafana on [localhost:3000](http://localhost:3000) with a provisioned dashboard, here during a leader kill and restart under load: leadership moves from n1 to n2, the term goes up once, and n1 catches up through a snapshot when it comes back.
+
+![Grafana dashboard during a leader kill and restart](docs/images/grafana.png)
+
+Prometheus loads alert rules from [`deploy/alerts.yml`](deploy/alerts.yml), each with a promtool unit test (`make alerts-test`, also in CI):
+
+| Alert | Fires when |
+|---|---|
+| `RaftNoLeader` | A raft group has had no leader for 10s |
+| `RaftTwoLeaders` | Two nodes have claimed the same group for a minute |
+| `RaftElectionStorm` | More than 5 new terms in 5 minutes |
+| `RaftFollowerLagging` | A node is over 1000 entries behind for a minute |
+| `RaftNodeDown` | A node stops answering scrapes |
+| `KVSlowWrites` | p99 write latency above 500 ms |
+| `KVErrors` | Over 5% of requests failing |
 
 ## Jepsen-style tests
 
@@ -251,6 +284,8 @@ make race          # every test with the race detector
 make chaos         # the full fault injection suite, about 30 seconds
 make sim           # 50 seeded simulations, SIM_SEEDS=500 make sim for a long soak
 make jepsen        # real containers and network cuts, needs Docker
+make fuzz          # each fuzz target for 30s, FUZZTIME=10m make fuzz for longer
+make alerts-test   # promtool unit tests for the alert rules
 ./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
 ./bench/reads.sh   # read heavy, ReadIndex vs lease vs follower reads
 ./bench/shards.sh  # 1 to 8 raft groups on 3 nodes
@@ -269,6 +304,9 @@ python3 bench/plot.py
 - **Leases needed a fix nobody talks about.** A follower that acks the leader, crashes and restarts right away has forgotten it was vouching for a lease, and can vote in a new leader while the old one still serves reads. With leases on, a node now holds its vote for one election timeout after starting. I also made the lease too long on purpose to check that the simulator notices, and it does.
 - **The Docker setup found an address bug.** Nodes started without `-advertise-raft` listed themselves as `localhost:7000`. Harmless until the first membership change, which writes the leader's own view into the replicated config, after which every follower would dial itself to reach the leader. The server now refuses to start with a localhost address when its peers are elsewhere, and both compose files pass real addresses.
 - **The first sharding benchmark said sharding was useless.** Eight groups on three nodes were slower than one. They were right for that setup: every node still did every write. The gain only showed up once groups were placed on a subset of the nodes, which is the whole point of Multi-Raft and the part I'd skipped.
+- **The fuzzer found two holes in a minute.** A follower trusted the index on each incoming entry, so a request whose entries didn't line up left gaps in its log. And a request from a newer term could make a follower drop entries it had already committed. A correct leader never sends either, but a follower shouldn't need the leader to be correct to keep its own log intact. Both are now refused, and the failing inputs live in the fuzz corpus.
+- **An empty key was a poison pill.** Nothing checked keys, and the storage engine rejects empty ones. A single `put ""` would get committed, then stop every node that applied it, after every restart. Now the server refuses it, and the state machine skips any key it can't store, the same way on every node, so a bad entry already in a log can't do this either.
+- **A restarted container took 8 seconds to rejoin.** Locally it took one. Three separate things were going on. A slow follower got the same batch over and over, because the RPC timeout was a heartbeat. A killed container never sends a FIN, so peers kept writing into a dead connection. And gRPC's default DNS resolver backs off after failed lookups while the container has no DNS record. Real RPC timeouts, keepalive pings and the passthrough resolver brought it under a second.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations

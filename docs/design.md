@@ -200,6 +200,35 @@ with the lease deliberately 20x too long, a paused leader serves a stale read an
 
 what it still can't do: containers share the host kernel's clock, so there's no clock skew between nodes, and the network is one Linux bridge.
 
+## fuzzing
+
+`make fuzz` runs four Go fuzz targets:
+
+- `FuzzAppendEntries` builds a sequence of AppendEntries from the fuzzer's bytes (any term, any prevLogIndex, entries that may or may not line up) and checks after each one that the follower's log is still consecutive, terms never go down, commitIndex stays inside the log and never moves back, and a "yes" really means the entries are there
+- `FuzzUnwrapSnapshot` checks the snapshot envelope never panics and round trips
+- `FuzzApply` checks that any command a client could get into the log applies without an error, because an error there stops every node on the same entry forever
+- `FuzzRestore` checks any decodable snapshot restores, and snapshot -> restore -> snapshot is stable
+
+what they found, all fixed and kept in `testdata/fuzz` so they run as regular tests:
+
+1. entries whose indexes don't follow prevLogIndex left holes in the log. the handler now refuses requests that aren't well formed
+2. a newer-term request could truncate committed entries. the follower now refuses that instead. a correct leader never asks (leader completeness), so this only bites with a bug somewhere else, which is exactly when you want it
+3. an empty key, or one over the storage engine's limit, made apply fail. that's a poison pill: committed, so every node applies it, fails, restarts, replays, fails again. the server validates keys now, and the state machine skips unstorable keys the same way on every node
+
+## the slow rejoin
+
+in Docker a node killed under load took 7 to 10 seconds to hear from the leader again after it restarted, against about one second with local processes. debug logging on the leader showed three things stacked up:
+
+- AppendEntries with entries had the heartbeat interval (50ms) as its timeout. a follower writing a 512 entry batch takes longer, so the leader gave up, the follower had done the work anyway, and the same batch went out again. `TestSlowFollowerCatchesUp` reproduces it. batches now get `RPCTimeout` (1s), and snapshot timeouts grow with snapshot size
+- a killed container's network namespace just disappears, so peers never see a FIN or RST and keep writing into a dead TCP connection until retransmits give up. grpc keepalive pings (2s, with a matching server policy) close it
+- while the container is down, Docker's DNS has no record for it. grpc's default `dns` resolver backs off after failed lookups, and after 30s down the next lookup was seconds away. dialing with `passthrough:///` resolves the name fresh on every connect attempt
+
+after all three: under a second, five runs out of five.
+
+## observability
+
+each node exports term, leadership, commit/last/snapshot index (all labelled by raft group) and request counts and latency. `deploy/grafana` provisions a dashboard (generated from `gen.py`, so it's reviewable as code) and `deploy/alerts.yml` has the alert rules, each with a promtool unit test in `alerts_test.yml`. the one I'd page on is `RaftNoLeader`: a group with no leader is down for its keys, everything else is a ticket.
+
 ## benchmarks
 
 ![benchmarks](images/benchmarks.png)
