@@ -7,6 +7,13 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/raft-kv ./cmd/server \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/raftctl ./cmd/client
 
+# image for test/jepsen: same binaries plus iptables and tc so the tests can
+# cut real network links. runs as root because iptables needs it.
+FROM alpine:3.21 AS jepsen
+RUN apk add --no-cache iptables iproute2
+COPY --from=build /out/raft-kv /out/raftctl /usr/local/bin/
+ENTRYPOINT ["raft-kv", "-raft-addr", ":7000", "-client-addr", ":8000", "-metrics-addr", ":9000", "-data", "/data"]
+
 # run
 FROM alpine:3.21
 RUN adduser -D -u 10001 raft && mkdir /data && chown raft /data
