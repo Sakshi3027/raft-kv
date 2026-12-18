@@ -45,6 +45,15 @@ n2 wins the first election, the client finds it on its own, and the get through 
 - **read**: no log entry. the leader checks with a majority that it's still leader (readindex), waits until its store has applied up to that point, then reads. this is what stops a partitioned old leader from returning stale data
 - **follower gets a request**: replies NOT_LEADER with the leader's address, client retries there
 
+## what's on disk
+
+each node keeps two badger dbs under `-data`:
+
+- `raft/` term, vote, log and the latest snapshot. written before the node replies to anything, so a crash can't make it forget a vote or an acked entry
+- `kv/` the actual data. this one gets wiped on start and rebuilt from the snapshot + the log after it, so a restart can't double-apply anything
+
+every `-snapshot-every` entries (default 1000) the kv state gets snapshotted and the raft log before that point is deleted. a follower that's been down long enough to need deleted entries gets the snapshot instead (InstallSnapshot).
+
 ## layout
 
 ```
@@ -72,7 +81,7 @@ docs/              design notes
 - [x] log replication
 - [x] kv state machine
 - [x] client api + leader redirect
-- [ ] persistence + snapshots
+- [x] persistence + snapshots
 - [ ] fault injection tests
 - [ ] docker compose + metrics
 - [ ] benchmarks + writeup

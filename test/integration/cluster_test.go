@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/internal/server"
+	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 )
@@ -24,9 +26,11 @@ type testNode struct {
 	raftSrv *grpc.Server
 	kvSrv   *grpc.Server
 	cancel  context.CancelFunc
+	closers []func()
 	stopped bool
 }
 
+// kill stops the node and releases its files, like a process exiting
 func (n *testNode) kill() {
 	if n.stopped {
 		return
@@ -36,6 +40,9 @@ func (n *testNode) kill() {
 	n.raftSrv.Stop()
 	n.node.Stop()
 	n.cancel()
+	for _, c := range n.closers {
+		c()
+	}
 }
 
 func listen(t *testing.T) net.Listener {
@@ -48,6 +55,12 @@ func listen(t *testing.T) net.Listener {
 }
 
 func startCluster(t *testing.T, size int) ([]*testNode, []string) {
+	t.Helper()
+	return startClusterIn(t, size, "")
+}
+
+// startClusterIn keeps each node's data under dir/<id>, "" = in memory
+func startClusterIn(t *testing.T, size int, dir string) ([]*testNode, []string) {
 	t.Helper()
 	ids := make([]string, size)
 	raftLis := map[string]net.Listener{}
@@ -74,13 +87,25 @@ func startCluster(t *testing.T, size int) ([]*testNode, []string) {
 				peerIDs = append(peerIDs, p)
 			}
 		}
-		store, err := kv.Open("")
+		raftDir, kvDir := "", ""
+		if dir != "" {
+			raftDir, kvDir = filepath.Join(dir, id, "raft"), filepath.Join(dir, id, "kv")
+		}
+		rs, err := storage.Open(raftDir)
 		if err != nil {
 			t.Fatal(err)
 		}
+		store, err := kv.Open(kvDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.Reset() // same as cmd/server, rebuilt from snapshot + log
 		trans := transport.NewClient(peers)
-		node := raft.NewNode(raft.DefaultConfig(id, peerIDs), trans)
+		cfg := raft.DefaultConfig(id, peerIDs)
+		cfg.Storage = rs
+		node := raft.NewNode(cfg, trans)
 		fsm := kv.NewFSM(store)
+		fsm.EnableSnapshots(node, 10)
 		ctx, cancel := context.WithCancel(context.Background())
 		go fsm.Run(ctx, node.ApplyCh())
 
@@ -90,9 +115,10 @@ func startCluster(t *testing.T, size int) ([]*testNode, []string) {
 		go raftSrv.Serve(raftLis[id])
 		go kvSrv.Serve(kvLis[id])
 
-		tn := &testNode{id: id, node: node, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel}
+		tn := &testNode{id: id, node: node, raftSrv: raftSrv, kvSrv: kvSrv, cancel: cancel,
+			closers: []func(){trans.Close, func() { store.Close() }, func() { rs.Close() }}}
 		nodes = append(nodes, tn)
-		t.Cleanup(func() { tn.kill(); trans.Close(); store.Close() })
+		t.Cleanup(tn.kill)
 	}
 	for _, n := range nodes {
 		n.node.Start()
@@ -177,5 +203,46 @@ func TestSurvivesLeaderCrash(t *testing.T) {
 	}
 	if v, _, _ := c.Get(ctx, "after"); string(v) != "y" {
 		t.Fatalf("after = %q", v)
+	}
+}
+
+// every node goes down, everything comes back from disk
+func TestFullRestartKeepsData(t *testing.T) {
+	dir := t.TempDir()
+	nodes, addrs := startClusterIn(t, 3, dir)
+	c := client.New(addrs)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	for i := 0; i < 35; i++ { // enough to snapshot a few times
+		if err := c.Put(ctx, fmt.Sprintf("k%d", i), []byte(fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Delete(ctx, "k7"); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	for _, n := range nodes {
+		n.kill()
+	}
+
+	_, addrs = startClusterIn(t, 3, dir)
+	c = client.New(addrs)
+	defer c.Close()
+	for i := 0; i < 35; i++ {
+		v, found, err := c.Get(ctx, fmt.Sprintf("k%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 7 {
+			if found {
+				t.Fatal("deleted key came back after restart")
+			}
+			continue
+		}
+		if !found || string(v) != fmt.Sprint(i) {
+			t.Fatalf("k%d = %q (found %v) after restart", i, v, found)
+		}
 	}
 }

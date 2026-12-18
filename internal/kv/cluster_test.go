@@ -18,15 +18,20 @@ import (
 type net struct {
 	mu    sync.Mutex
 	nodes map[string]*raft.Node
+	down  map[string]bool
 }
 
 type tr struct {
-	n *net
+	n    *net
+	from string
 }
 
 func (t tr) get(peer string) (*raft.Node, error) {
 	t.n.mu.Lock()
 	defer t.n.mu.Unlock()
+	if t.n.down[peer] || t.n.down[t.from] {
+		return nil, errors.New("unreachable")
+	}
 	if n, ok := t.n.nodes[peer]; ok {
 		return n, nil
 	}
@@ -64,7 +69,13 @@ type replica struct {
 
 func startReplicas(t *testing.T, size int) []replica {
 	t.Helper()
-	nw := &net{nodes: map[string]*raft.Node{}}
+	reps, _ := startReplicasSnap(t, size, 0)
+	return reps
+}
+
+func startReplicasSnap(t *testing.T, size int, snapEvery uint64) ([]replica, *net) {
+	t.Helper()
+	nw := &net{nodes: map[string]*raft.Node{}, down: map[string]bool{}}
 	var ids []string
 	for i := 1; i <= size; i++ {
 		ids = append(ids, fmt.Sprintf("n%d", i))
@@ -79,12 +90,13 @@ func startReplicas(t *testing.T, size int) []replica {
 				peers = append(peers, p)
 			}
 		}
-		node := raft.NewNode(raft.DefaultConfig(id, peers), tr{nw})
+		node := raft.NewNode(raft.DefaultConfig(id, peers), tr{nw, id})
 		store, err := Open("")
 		if err != nil {
 			t.Fatal(err)
 		}
 		fsm := NewFSM(store)
+		fsm.EnableSnapshots(node, snapEvery)
 		go fsm.Run(ctx, node.ApplyCh())
 		nw.nodes[id] = node
 		reps = append(reps, replica{node, fsm})
@@ -99,7 +111,7 @@ func startReplicas(t *testing.T, size int) []replica {
 			r.fsm.Store().Close()
 		}
 	})
-	return reps
+	return reps, nw
 }
 
 func leader(t *testing.T, reps []replica) replica {
@@ -157,6 +169,58 @@ func TestReplicatedStoresMatch(t *testing.T) {
 		}
 		if _, found, _ := r.fsm.Store().Get("user:2"); found {
 			t.Errorf("%s: user:2 should be gone", id)
+		}
+	}
+}
+
+// follower misses a bunch of writes, by the time it's back the log it needs
+// was snapshotted away, so it has to load the leader's snapshot
+func TestSnapshotCatchUp(t *testing.T) {
+	reps, nw := startReplicasSnap(t, 3, 10)
+	l := leader(t, reps)
+	var lag replica
+	for _, r := range reps {
+		if r.node != l.node {
+			lag = r
+			break
+		}
+	}
+	lagID := lag.node.Status().ID
+	nw.mu.Lock()
+	nw.down[lagID] = true
+	nw.mu.Unlock()
+
+	var last uint64
+	for i := 0; i < 60; i++ {
+		b, _ := EncodeCommand(&kvpb.Command{Op: kvpb.Command_PUT, Key: fmt.Sprintf("k%02d", i), Value: []byte(fmt.Sprint(i))})
+		idx, _, ok := l.node.Propose(b)
+		if !ok {
+			t.Fatal("lost leadership")
+		}
+		last = idx
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := l.fsm.WaitApplied(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if l.node.Status().SnapIndex == 0 {
+		t.Fatal("leader never took a snapshot")
+	}
+
+	nw.mu.Lock()
+	nw.down[lagID] = false
+	nw.mu.Unlock()
+	if _, err := lag.fsm.WaitApplied(ctx, last); err != nil {
+		t.Fatalf("lagging follower never caught up: %v", err)
+	}
+	if lag.node.Status().SnapIndex == 0 {
+		t.Fatal("follower caught up without a snapshot, test isn't testing anything")
+	}
+	for i := 0; i < 60; i++ {
+		v, found, _ := lag.fsm.Store().Get(fmt.Sprintf("k%02d", i))
+		if !found || string(v) != fmt.Sprint(i) {
+			t.Fatalf("k%02d = %q on the follower", i, v)
 		}
 	}
 }
