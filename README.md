@@ -31,7 +31,7 @@ Every read and write is linearizable: all clients see one history, as if there w
 
 ## Results
 
-**Correctness** (all from the fault injection suite in [`test/fault`](test/fault), run under the race detector in CI on every push)
+**Correctness** (from the fault injection suite in [`test/fault`](test/fault), the simulator in [`test/sim`](test/sim) and the Docker runs in [`test/jepsen`](test/jepsen), all in CI on every push)
 
 | Test | Result |
 |---|---|
@@ -48,6 +48,8 @@ Every read and write is linearizable: all clients see one history, as if there w
 | Replace a node over gRPC: add n4, remove and kill an original | Every key still readable, n4 serves reads on its own |
 | Lease reads and follower reads in the simulator, picked per seed | Still linearizable across 40 seeds with every combination of the two |
 | Simulator sanity: leases made 20x too long | Flagged as not linearizable |
+| Jepsen-style run: 5 Docker containers, iptables partitions, leader isolation, kill -9, frozen leaders, slow links | Every history linearizable, about 93,000 ops in a minute with ReadIndex and 33,000 with leases + follower reads |
+| Same run with leases made 20x too long | Caught: a leader frozen with `docker pause` wakes up and serves a stale read |
 
 **Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
@@ -142,6 +144,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 | `cmd/server`, `cmd/client` | The node binary and the `raftctl` CLI |
 | `test/fault` | Fault injection network, in-process cluster harness, crash, partition and chaos tests |
 | `test/sim` | Seeded in-memory simulation: network faults, crashes, invariant checks, replay by seed |
+| `test/jepsen` | Docker cluster driver and nemesis: iptables, kill -9, pause, netem |
 | `test/integration` | Real gRPC nodes on localhost, including a full cluster restart |
 | `bench/` | Load generator, benchmark runner, plotting script and raw results |
 | `deploy/` | Docker Compose cluster and Prometheus config |
@@ -203,12 +206,35 @@ Every node serves `/metrics` and `/healthz` (ports 9101 to 9103 locally and in D
 
 ![Prometheus during a leader kill and restart under load](docs/images/metrics.png)
 
+## Jepsen-style tests
+
+The fault and simulation suites run everything in one process with a fake network. `make jepsen` takes away that shortcut: five real `raft-kv` processes in Docker containers, clients on the host, and a nemesis that breaks things the way production breaks them.
+
+| Fault | How |
+|---|---|
+| Network partition, random majority vs minority | `iptables` DROP rules on both ends of every cut link |
+| Leader cut off while clients can still reach it | Same, around the current leader only |
+| Crash with no cleanup | `docker kill -s KILL`, then `docker start` from what reached disk |
+| Leader frozen mid-flight | `docker pause` for up to 2.5 seconds, long enough for a new election, then it wakes up still thinking it leads |
+| Slow, jittery links | `tc netem` delay on one node |
+
+It runs twice, once with plain ReadIndex and once with leases plus follower reads, and porcupine checks every history. Each run also writes an HTML view of the history with the nemesis events to `test/jepsen/out/`, and CI uploads it.
+
+![make jepsen output](docs/images/jepsen.png)
+
+To make sure it can fail, I built an image with the lease 20x too long. The frozen-leader fault found it in the first minute: the old leader woke up, still inside its oversized lease, and answered a read with a value that had already been overwritten.
+
+![Porcupine pointing at the stale read](docs/images/jepsen-broken-lease.png)
+
+Containers share one kernel clock, so this can't test clock drift between machines. That is the one assumption leases make that none of the tests here can break.
+
 ## Tests and benchmarks
 
 ```bash
 make race          # every test with the race detector
 make chaos         # the full fault injection suite, about 30 seconds
 make sim           # 50 seeded simulations, SIM_SEEDS=500 make sim for a long soak
+make jepsen        # real containers and network cuts, needs Docker
 ./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
 ./bench/reads.sh   # read heavy, ReadIndex vs lease vs follower reads
 python3 bench/plot.py
@@ -223,6 +249,7 @@ python3 bench/plot.py
 - **Group commit first made tail latency worse.** The leader held its main lock while waiting on fsync, which stalled heartbeats and reads behind the disk. Moving the fsync off the lock, with an epoch check so a stale batch can never overwrite a newer log, fixed it.
 - **Membership changes found two bugs on day one.** A `-join` node given its own address thought it was a one-node cluster and elected itself. And ReadIndex read the peer list after releasing a lock, which was only safe while the config never changed. The live test and the simulator caught one each.
 - **Leases needed a fix nobody talks about.** A follower that acks the leader, crashes and restarts right away has forgotten it was vouching for a lease, and can vote in a new leader while the old one still serves reads. With leases on, a node now holds its vote for one election timeout after starting. I also made the lease too long on purpose to check that the simulator notices, and it does.
+- **The Docker setup found an address bug.** Nodes started without `-advertise-raft` listed themselves as `localhost:7000`. Harmless until the first membership change, which writes the leader's own view into the replicated config, after which every follower would dial itself to reach the leader. The server now refuses to start with a localhost address when its peers are elsewhere, and both compose files pass real addresses.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations

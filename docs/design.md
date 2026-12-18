@@ -171,6 +171,21 @@ a failing seed prints `go test ./test/sim -run TestSimulation -seed=<n> -v`. wha
 
 breaking reads on purpose (skipping ReadIndex) gets caught by roughly half the seeds.
 
+## jepsen-style tests
+
+`test/fault` and `test/sim` both cheat a little: everything is one Go process, the "network" is a function call, and a crash is a goroutine being cancelled. `test/jepsen` (behind the `jepsen` build tag, `make jepsen`) runs five real server processes in Docker on their own bridge network and breaks them from the outside:
+
+- partitions are `iptables` DROP rules on both ends of a link, so packets really vanish and gRPC sees real timeouts
+- crashes are `docker kill -s KILL`, restarts come back from whatever made it to the container's disk
+- `docker pause` freezes a leader for up to 2.5s. that's the classic lease killer: a process stopped by GC or a hypervisor wakes up and carries on as if no time passed
+- `tc netem` adds delay and jitter to one node
+
+clients run on the host and record every op. timed out writes stay open-ended in the history (they might still land). after the nemesis stops, everything is healed, every key is read once more, and porcupine checks the lot. the HTML view porcupine produces, with nemesis events annotated, goes to `test/jepsen/out/`.
+
+with the lease deliberately 20x too long, a paused leader serves a stale read and the check fails within a minute. with the real lease it passes, because a resumed leader's lease is measured against the real clock, which kept going while it was frozen.
+
+what it still can't do: containers share the host kernel's clock, so there's no clock skew between nodes, and the network is one Linux bridge.
+
 ## benchmarks
 
 ![benchmarks](images/benchmarks.png)
