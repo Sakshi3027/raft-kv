@@ -125,3 +125,14 @@ func (n *Node) advanceCommit() {
 		}
 	}
 }
+
+// CommittedTerm returns the term of a committed entry. committed entries
+// never change, so this is safe to trust.
+func (n *Node) CommittedTerm(index uint64) (uint64, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if index == 0 || index > n.commitIndex {
+		return 0, false
+	}
+	return n.termAt(index), true
+}

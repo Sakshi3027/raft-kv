@@ -32,6 +32,9 @@ message GetResponse {
 message PutRequest {
   string key = 1;
   bytes value = 2;
+  // optional, lets the server drop a retry that already went through
+  string client_id = 3;
+  uint64 seq = 4;
 }
 
 message PutResponse {
@@ -41,6 +44,8 @@ message PutResponse {
 
 message DeleteRequest {
   string key = 1;
+  string client_id = 2;
+  uint64 seq = 3;
 }
 
 message DeleteResponse {
