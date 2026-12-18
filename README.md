@@ -45,6 +45,28 @@ n2 wins the first election, the client finds it on its own, and the get through 
 - **read**: no log entry. the leader checks with a majority that it's still leader (readindex), waits until its store has applied up to that point, then reads. this is what stops a partitioned old leader from returning stale data
 - **follower gets a request**: replies NOT_LEADER with the leader's address, client retries there
 
+## failure testing
+
+`test/fault` runs real nodes (raft + kv + grpc + badger on disk) in one process, with a fake network in between that can drop, delay and partition raft messages. nodes can be killed and restarted from their data dir.
+
+```
+make chaos
+```
+
+- **leader crash during writes**: 4 clients write nonstop, the leader gets `kill`ed twice. every write that got an OK has to be readable after
+- **isolated leader**: the old leader still thinks it's in charge but can't commit or serve reads, the other two elect someone new, and once healed it steps down and its uncommitted write is gone
+- **2 vs 3 partition**: only the majority side makes progress, minority catches up after heal
+- **lossy network**: 10% drops + random latency, still works
+- **chaos**: 5 clients hit 4 keys while a nemesis randomly kills, restarts, partitions and isolates the leader for ~12s. every op gets recorded and the whole history is checked for linearizability with [porcupine](https://github.com/anishathalye/porcupine). also checks there were never two leaders in the same term
+
+I sanity checked the checker by breaking reads on purpose (skipping readindex): it flags the history as not linearizable. these tests also caught a real shutdown race where the store got closed while the apply loop was still writing to it.
+
+killing the leader of a live cluster, writes pause for ~250ms while n3 gets elected and then keep going:
+
+![failover](docs/images/failover.png)
+
+![chaos tests](docs/images/chaos-tests.png)
+
 ## what's on disk
 
 each node keeps two badger dbs under `-data`:
@@ -82,7 +104,7 @@ docs/              design notes
 - [x] kv state machine
 - [x] client api + leader redirect
 - [x] persistence + snapshots
-- [ ] fault injection tests
+- [x] fault injection tests
 - [ ] docker compose + metrics
 - [ ] benchmarks + writeup
 
