@@ -45,6 +45,33 @@ n2 wins the first election, the client finds it on its own, and the get through 
 - **read**: no log entry. the leader checks with a majority that it's still leader (readindex), waits until its store has applied up to that point, then reads. this is what stops a partitioned old leader from returning stale data
 - **follower gets a request**: replies NOT_LEADER with the leader's address, client retries there
 
+## run with docker
+
+```
+make cluster-up       # builds the image, starts n1-n3 + prometheus
+go build -o bin/raftctl ./cmd/client
+./bin/raftctl put user:1 sakshi
+make cluster-logs
+make cluster-down     # stops everything and deletes the volumes
+```
+
+each node has its own volume, so `docker compose -f deploy/docker-compose.yml stop n2` then `start n2` brings it back from disk and it catches up.
+
+## metrics
+
+every node serves `/metrics` (and `/healthz`). in docker that's localhost:9101-9103, locally with `make cluster` too. prometheus is on [localhost:9090](http://localhost:9090).
+
+| metric | what |
+| --- | --- |
+| `raft_term` | current term |
+| `raft_is_leader` | 1 on the leader, 0 everywhere else |
+| `raft_commit_index`, `raft_last_index`, `raft_snapshot_index` | where the log is |
+| `raft_term_changes_total` | goes up every time the node moves to a new term, so elections |
+| `kv_requests_total{op,status}` | requests by get/put/delete and ok/not_leader/timeout |
+| `kv_request_duration_seconds{op}` | latency histogram |
+
+some queries worth graphing: `raft_is_leader`, `raft_term`, `sum by (op) (rate(kv_requests_total{status="ok"}[10s]))`, and `histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{op="put"}[10s])))`.
+
 ## failure testing
 
 `test/fault` runs real nodes (raft + kv + grpc + badger on disk) in one process, with a fake network in between that can drop, delay and partition raft messages. nodes can be killed and restarted from their data dir.
@@ -105,7 +132,7 @@ docs/              design notes
 - [x] client api + leader redirect
 - [x] persistence + snapshots
 - [x] fault injection tests
-- [ ] docker compose + metrics
+- [x] docker compose + metrics
 - [ ] benchmarks + writeup
 
 ## regenerating protos

@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto cluster chaos
+.PHONY: build test race vet fmt clean proto cluster chaos cluster-up cluster-down cluster-logs
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -28,3 +28,15 @@ proto:
 
 cluster:
 	./scripts/cluster.sh
+
+COMPOSE = docker compose -f deploy/docker-compose.yml
+
+# 3 nodes + prometheus in docker, prometheus on http://localhost:9090
+cluster-up:
+	$(COMPOSE) up -d --build
+
+cluster-down:
+	$(COMPOSE) down -v
+
+cluster-logs:
+	$(COMPOSE) logs -f n1 n2 n3
