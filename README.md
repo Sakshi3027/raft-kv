@@ -25,6 +25,7 @@ It starts from a question the Raft paper answers on a whiteboard but rarely in c
 | A node restarts | It reloads its term, vote, log and latest snapshot from disk and rejoins without disrupting the leader. |
 | A node falls far behind | The leader sends it a snapshot instead of log entries that were already compacted. |
 | A client retries a write that already went through | The write is applied once. |
+| A node is added or removed while the cluster is serving traffic | The change commits like any other write. Quorum follows the new config, and a removed node can't disrupt the cluster afterwards. |
 
 Every read and write is linearizable: all clients see one history, as if there were a single copy of the data.
 
@@ -43,6 +44,8 @@ Every read and write is linearizable: all clients see one history, as if there w
 | Two leaders in the same term | Never observed, a monitor checks this throughout every fault test |
 | Seeded simulation: hundreds of in-memory clusters, each with its own seed for faults, latencies, duplicated messages, workload and election timeouts | Every seed linearizable, no node ever applies a different entry at the same index |
 | Simulator sanity: the same broken reads | Caught by about half of the seeds |
+| Membership changes in the simulator: the nemesis adds and removes nodes mid-chaos | Still linearizable, 69 changes across 40 seeds in one run |
+| Replace a node over gRPC: add n4, remove and kill an original | Every key still readable, n4 serves reads on its own |
 
 **Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
@@ -100,6 +103,7 @@ A follower that receives a request answers NOT_LEADER with the leader's address,
 - **Writes are applied exactly once.** Every write carries a client id and sequence number. The dedup table lives in the state machine and travels inside snapshots.
 - **Batching and group commit on the write path.** One replicator per follower sends everything that piled up in a single AppendEntries. The leader writes its log to disk in parallel with replication, one fsync covers a whole batch, and it only counts itself toward a majority once its own copy is on disk.
 - **Crash instead of continuing on a failed disk write.** Running on state that might not be durable can break safety. Restarting from what is on disk can't.
+- **Membership changes one node at a time.** Single-server changes (Raft thesis section 4.1): any majority of the old config overlaps any majority of the new one, so two leaders can never win at once. A config entry takes effect as soon as it is in a node's log, a leader commits an entry in its own term before changing the config, and only one change can be in flight.
 - **Raft does not know about keys.** Log entries are opaque bytes, so Raft is tested on its own and the state machine is swappable.
 
 ## Tech stack
@@ -110,7 +114,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 
 | Folder | Contents |
 |---|---|
-| `internal/raft` | Elections, pre-vote, log replication, commit rule, ReadIndex, snapshots, InstallSnapshot |
+| `internal/raft` | Elections, pre-vote, replication with batching and group commit, commit rule, ReadIndex, snapshots, membership changes |
 | `internal/storage` | Durable term, vote, log and snapshot on BadgerDB with synced writes |
 | `internal/kv` | The state machine: applies committed commands, dedups retries, snapshots and restores itself |
 | `internal/transport` | gRPC between nodes |
@@ -144,6 +148,17 @@ In another terminal:
 ```
 
 Kill whichever node is leading and the next command still works.
+
+**Add or remove nodes live:**
+
+```bash
+./bin/raft-kv -id n4 -raft-addr :7004 -client-addr :8004 -metrics-addr :9104 -join -data data/n4 &
+./bin/raftctl add-node n4 localhost:7004 localhost:8004
+./bin/raftctl remove-node n2
+./bin/raftctl members
+```
+
+![Adding and removing nodes on a live cluster](docs/images/membership.png)
 
 **With Docker** (3 nodes plus Prometheus on [localhost:9090](http://localhost:9090)):
 
@@ -186,11 +201,13 @@ python3 bench/plot.py
 - **The first chaos test was too gentle.** Breaking reads on purpose only got caught reliably once the nemesis started isolating the current leader specifically. A checker that never fails proves nothing, so I tested it.
 - **The fault tests caught a shutdown race.** The store could close while committed entries were still being applied to it. Ordinary tests shut down calmly and never hit it.
 - **Group commit first made tail latency worse.** The leader held its main lock while waiting on fsync, which stalled heartbeats and reads behind the disk. Moving the fsync off the lock, with an epoch check so a stale batch can never overwrite a newer log, fixed it.
+- **Membership changes found two bugs on day one.** A `-join` node given its own address thought it was a one-node cluster and elected itself. And ReadIndex read the peer list after releasing a lock, which was only safe while the config never changed. The live test and the simulator caught one each.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations
 
-- **No membership changes.** Cluster size is fixed at startup. Joint consensus is the next feature.
+- **No learners.** A new node votes as soon as it's added, before it has caught up. Adding it as a non-voting learner first would avoid a short dip in availability on small clusters.
+- **Addresses are part of the replicated config.** A node that comes back on a different address needs a remove and add, same as etcd.
 - **One AppendEntries in flight per follower.** Batching is in, pipelining several requests per follower is not.
 - **Every read costs a heartbeat round.** Leader leases would remove it, at the price of trusting bounded clock drift.
 - **Snapshots go in one message.** Very large state would need chunked InstallSnapshot.

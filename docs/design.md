@@ -99,6 +99,24 @@ the restarted node couldn't hear the leader yet (gRPC was still backing off on t
 
 the fix is pre-vote from the raft thesis (section 9.6). before bumping its term, a node asks "would you vote for me?" without changing anyone's state. a node that heard from a leader recently says no. so a node that was cut off can't disrupt a cluster that's working fine. I also capped the gRPC reconnect backoff between peers so a restarted node hears from the leader quickly. `TestRejoinDoesNotDisrupt` covers it and fails without pre-vote.
 
+## membership changes
+
+one node at a time (raft thesis 4.1). the reason that works: a majority of the old config and a majority of the new config always share at least one node when they differ by one member, so the two can never elect different leaders for the same term. joint consensus handles arbitrary changes but is a lot more machinery for something an operator does one node at a time anyway.
+
+the rules I ended up with:
+
+- a config change is a log entry whose command is the full member list (ids plus raft and client addresses). it takes effect on a node as soon as it's in that node's log, committed or not. if a new leader truncates it away, the node goes back to the previous config
+- the leader won't start a change until it has committed an entry in its own term (the bug in the original single-server rules: a change from the previous leader that's invisible to the new one could combine with a new change into two disjoint majorities), and won't start a second change until the first commits
+- quorum, election votes, commit counting and ReadIndex all use the current config, never the startup flags
+- a node started with `-join` has no config at all and never campaigns until it sees itself in one. removed nodes also stop campaigning, and pre-vote keeps them from disrupting anyone if they try
+- a leader can remove itself. it keeps leading until the change commits, then steps down
+- snapshots carry the config as of their last index (raft wraps the state machine's bytes in an envelope), so a node restored from a snapshot knows who's in the cluster
+- addresses live in the config, so peers learn a new node's address from the log, not from flags. the flip side: restarting a node on a different address needs a remove and add, which is also how etcd does it
+
+not done: learners. a new node votes as soon as it's added, while it may still be catching up. on a 3 node cluster that means quorum is briefly 3 of 4 with one of them behind. adding it as a non-voter until it's caught up is the fix.
+
+the simulator's nemesis adds and removes nodes in the middle of the chaos, and the integration test replaces a node over real gRPC.
+
 ## exactly once writes
 
 a client that times out doesn't know if its write happened, so it retries. without anything else that write could land twice. every write carries a random client id plus a sequence number, and the state machine keeps the highest sequence applied per client. a duplicate gets skipped. the table is part of the snapshot, so it survives restarts and catch-up.
@@ -138,7 +156,7 @@ all nodes on one 2 core VM, so treat these as relative, not absolute. 3 nodes be
 
 ## what I'd do next
 
-- **membership changes** (joint consensus or single-server changes) so nodes can be added and removed live
+- **learners**, so a new node catches up before it votes
 - **pipelining**: more than one AppendEntries in flight per follower
 - **leader leases** for reads without a heartbeat round, if bounded clock drift is acceptable
 - **chunked snapshots** so a big state doesn't go in one gRPC message
