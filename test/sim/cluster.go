@@ -30,6 +30,10 @@ type Cluster struct {
 	errs    []string
 	restart map[string]int // how many times each node was restarted, for seeding
 	voters  int            // how many of IDs start out in the config, the rest join later
+
+	// read modes, picked by the seed
+	Leases        bool
+	FollowerReads bool
 }
 
 type appliedEntry struct {
@@ -47,7 +51,7 @@ type simNode struct {
 
 // NewCluster starts size voters plus spare nodes that start with -join
 // and only become members if the nemesis adds them
-func NewCluster(seed uint64, size, spares int) (*Cluster, error) {
+func NewCluster(seed uint64, size, spares int, opts ...func(*Cluster)) (*Cluster, error) {
 	c := &Cluster{
 		Net:     NewNetwork(rand.New(rand.NewPCG(seed, 1))),
 		seed:    seed,
@@ -57,6 +61,9 @@ func NewCluster(seed uint64, size, spares int) (*Cluster, error) {
 		leaders: map[uint64]string{},
 		restart: map[string]int{},
 		voters:  size,
+	}
+	for _, o := range opts {
+		o(c)
 	}
 	for i := 1; i <= size+spares; i++ {
 		id := fmt.Sprintf("n%d", i)
@@ -99,6 +106,7 @@ func (c *Cluster) start(id string) error {
 	cfg.ElectionTimeoutMin, cfg.ElectionTimeoutMax = 40*time.Millisecond, 80*time.Millisecond
 	cfg.HeartbeatInterval = 10 * time.Millisecond
 	cfg.MaxBatch = 64
+	cfg.LeaseReads = c.Leases
 	cfg.Storage = c.disks[id]
 	cfg.Rand = rand.New(rand.NewPCG(c.seed, uint64(len(id)*1000+int(id[1])*10+gen)))
 

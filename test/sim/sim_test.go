@@ -87,8 +87,9 @@ var model = porcupine.Model{
 func runSeed(t *testing.T, seed uint64) error {
 	rng := rand.New(rand.NewPCG(seed, 0))
 	size := 3 + 2*rng.IntN(2)           // 3 or 5 nodes
-	c, err := NewCluster(seed, size, 1) // plus one spare the nemesis can add
-	total := size + 1
+	leases, followers := rng.IntN(2) == 0, rng.IntN(2) == 0
+	c, err := NewCluster(seed, size, 1, func(c *Cluster) { c.Leases, c.FollowerReads = leases, followers })
+	total := size + 1 // plus one spare the nemesis can add
 	if err != nil {
 		return err
 	}
@@ -197,9 +198,9 @@ func runSeed(t *testing.T, seed uint64) error {
 		return fmt.Errorf("invariant broken: %v", errs)
 	}
 	if porcupine.CheckOperationsTimeout(model, history, 30*time.Second) == porcupine.Illegal {
-		return fmt.Errorf("history of %d ops is not linearizable", len(history))
+		return fmt.Errorf("history of %d ops is not linearizable (leases=%v follower-reads=%v)", len(history), leases, followers)
 	}
-	t.Logf("%d nodes, %d membership changes, %.0f%% drops, %.0f%% duplicates, %d ops, linearizable", size, changes, drop*100, dup*100, len(history))
+	t.Logf("%d nodes, leases=%v follower-reads=%v, %d membership changes, %.0f%% drops, %.0f%% duplicates, %d ops, linearizable", size, leases, followers, changes, drop*100, dup*100, len(history))
 	return nil
 }
 
@@ -229,7 +230,7 @@ func (c *Cluster) doFor(rng *rand.Rand, client string, seq uint64, op in, budget
 				st, hint = r.Status, r.LeaderHint
 			}
 		} else {
-			r, err := srv.Get(ctx, &kvpb.GetRequest{Key: op.key})
+			r, err := srv.Get(ctx, &kvpb.GetRequest{Key: op.key, AllowFollower: c.FollowerReads})
 			if err == nil {
 				st, hint, res = r.Status, r.LeaderHint, out{string(r.Value)}
 			}
