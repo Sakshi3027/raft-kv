@@ -25,4 +25,17 @@ jobs:
         run: go build ./...
 
       - name: Test with race detector
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -short ./...
+
+  chaos:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Chaos tests (crashes, partitions, linearizability check)
+        run: make chaos
