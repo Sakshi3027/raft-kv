@@ -32,8 +32,9 @@ type Cluster struct {
 	clientAddrs map[string]string
 	SnapEvery   uint64
 
-	mu    sync.Mutex
-	nodes map[string]*node
+	mu       sync.Mutex
+	nodes    map[string]*node
+	firstLis map[string]net.Listener
 
 	// every (term, leader) pair we ever saw, to catch split brain
 	leaders map[uint64]map[string]bool
@@ -58,15 +59,19 @@ func NewCluster(t testing.TB, size int) *Cluster {
 		clientAddrs: map[string]string{},
 		SnapEvery:   50,
 		nodes:       map[string]*node{},
+		firstLis:    map[string]net.Listener{},
 		leaders:     map[uint64]map[string]bool{},
 		stopMon:     make(chan struct{}),
 		monDone:     make(chan struct{}),
 	}
+	// keep the first listeners open and hand them to the nodes, closing and
+	// re-opening lets something else grab the port in between
 	for i := 1; i <= size; i++ {
 		id := fmt.Sprintf("n%d", i)
 		c.IDs = append(c.IDs, id)
-		c.raftAddrs[id] = freeAddr(t)
-		c.clientAddrs[id] = freeAddr(t)
+		rl, kl := freeListener(t), freeListener(t)
+		c.raftAddrs[id], c.clientAddrs[id] = rl.Addr().String(), kl.Addr().String()
+		c.firstLis[c.raftAddrs[id]], c.firstLis[c.clientAddrs[id]] = rl, kl
 	}
 	for _, id := range c.IDs {
 		c.start(id)
@@ -76,13 +81,12 @@ func NewCluster(t testing.TB, size int) *Cluster {
 	return c
 }
 
-func freeAddr(t testing.TB) string {
+func freeListener(t testing.TB) net.Listener {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().String()
+	return l
 }
 
 func (c *Cluster) start(id string) {
@@ -123,7 +127,7 @@ func (c *Cluster) start(id string) {
 	transport.RegisterRaft(raftSrv, rn)
 	kvpb.RegisterKVServer(kvSrv, server.New(rn, fsm, c.clientAddrs))
 	for srv, addr := range map[*grpc.Server]string{raftSrv: c.raftAddrs[id], kvSrv: c.clientAddrs[id]} {
-		l, err := listenRetry(addr)
+		l, err := c.listen(addr)
 		if err != nil {
 			c.t.Fatalf("%s: listen %s: %v", id, addr, err)
 		}
@@ -141,6 +145,17 @@ func (c *Cluster) start(id string) {
 		closers: []func(){grpcTrans.Close, func() { store.Close() }, func() { rs.Close() }},
 	}
 	c.mu.Unlock()
+}
+
+func (c *Cluster) listen(addr string) (net.Listener, error) {
+	c.mu.Lock()
+	l, ok := c.firstLis[addr]
+	delete(c.firstLis, addr)
+	c.mu.Unlock()
+	if ok {
+		return l, nil
+	}
+	return listenRetry(addr)
 }
 
 // the port was just freed by Kill, give the OS a moment
