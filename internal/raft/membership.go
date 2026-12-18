@@ -36,11 +36,11 @@ func (n *Node) quorum() int {
 }
 
 func (n *Node) bootstrapMembers() []*raftpb.Member {
+	if n.cfg.Join {
+		return nil // we learn who we are from the leader, never bootstrap
+	}
 	if len(n.cfg.Members) > 0 {
 		return n.cfg.Members
-	}
-	if n.cfg.Join {
-		return nil // we learn who we are from the leader
 	}
 	out := []*raftpb.Member{{Id: n.cfg.ID}}
 	for _, p := range n.cfg.Peers {

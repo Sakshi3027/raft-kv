@@ -128,6 +128,22 @@ func TestRemoveMember(t *testing.T) {
 	}
 }
 
+// a joining node given addresses (like cmd/server passes them) still has
+// to wait, it must never decide it's a one node cluster on its own
+func TestJoinerWithMembersWaits(t *testing.T) {
+	cfg := DefaultConfig("n9", nil)
+	cfg.Join = true
+	cfg.Members = []*raftpb.Member{{Id: "n9", RaftAddr: "localhost:7009"}}
+	cfg.ElectionTimeoutMin, cfg.ElectionTimeoutMax = 20*time.Millisecond, 40*time.Millisecond
+	n := NewNode(cfg, nil)
+	n.Start()
+	defer n.Stop()
+	time.Sleep(300 * time.Millisecond)
+	if s := n.Status(); s.State != Follower || s.Term != 0 {
+		t.Fatalf("joiner elected itself: %+v", s)
+	}
+}
+
 func TestOneChangeAtATime(t *testing.T) {
 	c := newCluster(t, 3)
 	l := c.leaderNode()
