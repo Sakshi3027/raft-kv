@@ -77,7 +77,9 @@ type Node struct {
 	nextIndex  map[string]uint64 // next entry to send each peer
 	matchIndex map[string]uint64 // highest entry known to be on each peer
 
-	electionDeadline time.Time
+	electionDeadline  time.Time
+	lastLeaderContact time.Time // last valid AppendEntries/InstallSnapshot, for pre-vote
+	preVoteRound      uint64
 
 	stopped bool
 	stopCh  chan struct{}

@@ -1,11 +1,18 @@
 package raft
 
-import "github.com/Sakshi3027/raft-kv/proto/raftpb"
+import (
+	"time"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
 
 // HandleRequestVote is called when another node asks for our vote.
 func (n *Node) HandleRequestVote(req *raftpb.RequestVoteRequest) *raftpb.RequestVoteResponse {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if req.PreVote {
+		return n.handlePreVote(req) // changes nothing on our side
+	}
 
 	// newer term always wins, even if we end up not voting
 	if req.Term > n.currentTerm {
@@ -57,6 +64,7 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 	// valid leader for this term. if we were a candidate we lost.
 	n.becomeFollower(req.Term)
 	n.leaderID = req.LeaderId
+	n.lastLeaderContact = time.Now()
 	n.resetElectionTimer()
 
 	// our log has to contain prevLogIndex with the same term, otherwise

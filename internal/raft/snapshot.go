@@ -2,6 +2,7 @@ package raft
 
 import (
 	"context"
+	"time"
 
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
@@ -83,6 +84,7 @@ func (n *Node) HandleInstallSnapshot(req *raftpb.InstallSnapshotRequest) *raftpb
 	}
 	n.becomeFollower(req.Term)
 	n.leaderID = req.LeaderId
+	n.lastLeaderContact = time.Now()
 	n.resetElectionTimer()
 
 	idx, term := req.LastIncludedIndex, req.LastIncludedTerm

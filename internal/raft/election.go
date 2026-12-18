@@ -36,8 +36,13 @@ func (n *Node) runElectionTimer() {
 		}
 
 		n.mu.Lock()
-		if n.state != Leader && time.Now().After(n.electionDeadline) {
-			n.startElection()
+		if time.Now().After(n.electionDeadline) {
+			switch n.state {
+			case Follower:
+				n.startPreVote()
+			case Candidate:
+				n.startElection() // split vote last round, we already know we can win
+			}
 		}
 		n.mu.Unlock()
 	}
