@@ -5,9 +5,9 @@ package client
 import (
 	"context"
 	"crypto/rand"
-	mrand "math/rand/v2"
 	"encoding/hex"
 	"errors"
+	mrand "math/rand/v2"
 	"sync"
 	"time"
 

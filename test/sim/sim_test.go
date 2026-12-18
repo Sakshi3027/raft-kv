@@ -86,7 +86,7 @@ var model = porcupine.Model{
 
 func runSeed(t *testing.T, seed uint64) error {
 	rng := rand.New(rand.NewPCG(seed, 0))
-	size := 3 + 2*rng.IntN(2)           // 3 or 5 nodes
+	size := 3 + 2*rng.IntN(2) // 3 or 5 nodes
 	leases, followers := rng.IntN(2) == 0, rng.IntN(2) == 0
 	c, err := NewCluster(seed, size, 1, func(c *Cluster) { c.Leases, c.FollowerReads = leases, followers })
 	total := size + 1 // plus one spare the nemesis can add
