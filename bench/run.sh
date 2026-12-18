@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DURATION=${DURATION:-15s}
+REPEAT=${REPEAT:-3}   # runs per config, the median (by total ops/sec) is kept
 CLIENTS=${CLIENTS:-"4 16 64"}
 SIZES=${SIZES:-"3 5"}
 
@@ -36,8 +37,22 @@ for n in $SIZES; do
   sleep 2
 
   for c in $CLIENTS; do
-    ./bin/loadgen -addrs "$addrs" -clients "$c" -duration "$DURATION" \
-      -label "${n} nodes" -nodes "$n" -out "bench/results/${n}n-${c}c.json"
+    tries=()
+    for r in $(seq 1 "$REPEAT"); do
+      out=$(mktemp)
+      ./bin/loadgen -addrs "$addrs" -clients "$c" -duration "$DURATION" \
+        -label "${n} nodes" -nodes "$n" -out "$out" > /dev/null
+      tries+=("$out")
+    done
+    # keep the median run, this box is noisy
+    python3 - "bench/results/${n}n-${c}c.json" "${tries[@]}" <<'PY'
+import json, sys
+runs = sorted((json.load(open(f)) for f in sys.argv[2:]), key=lambda r: r["total_ops_per_sec"])
+mid = runs[len(runs) // 2]
+mid["repeats"] = len(runs)
+json.dump(mid, open(sys.argv[1], "w"), indent=2)
+print(f"{mid['label']} clients={mid['clients']}  median of {len(runs)}: {mid['total_ops_per_sec']:.0f} ops/s  p99 write {mid['writes']['p99_ms']:.1f}ms")
+PY
   done
   stop
 done

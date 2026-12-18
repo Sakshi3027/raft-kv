@@ -5,21 +5,22 @@
   "duration_s": 15,
   "read_ratio": 0.5,
   "value_size": 128,
-  "total_ops_per_sec": 1864.8000000000002,
+  "total_ops_per_sec": 1645.2666666666667,
   "reads": {
-    "count": 13959,
+    "count": 12263,
     "errors": 0,
-    "per_sec": 930.6,
-    "p50_ms": 1.762,
-    "p95_ms": 3.402,
-    "p99_ms": 4.738
+    "per_sec": 817.5333333333333,
+    "p50_ms": 1.983,
+    "p95_ms": 3.951,
+    "p99_ms": 5.567
   },
   "writes": {
-    "count": 14013,
+    "count": 12416,
     "errors": 0,
-    "per_sec": 934.2,
-    "p50_ms": 2.204,
-    "p95_ms": 3.776,
-    "p99_ms": 5.411
-  }
+    "per_sec": 827.7333333333333,
+    "p50_ms": 2.451,
+    "p95_ms": 4.506,
+    "p99_ms": 6.431
+  },
+  "repeats": 3
 }
