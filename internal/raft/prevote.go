@@ -2,7 +2,6 @@ package raft
 
 import (
 	"context"
-	"time"
 
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
@@ -69,7 +68,7 @@ func (n *Node) handlePreVote(req *raftpb.RequestVoteRequest) *raftpb.RequestVote
 		return resp
 	}
 	// we have a leader that's alive, no reason to replace it
-	if n.state == Leader || time.Since(n.lastLeaderContact) < n.cfg.ElectionTimeoutMin {
+	if n.hearsFromLeader() {
 		return resp
 	}
 	resp.VoteGranted = n.candidateLogUpToDate(req.LastLogTerm, req.LastLogIndex)

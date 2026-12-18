@@ -14,6 +14,14 @@ func (n *Node) HandleRequestVote(req *raftpb.RequestVoteRequest) *raftpb.Request
 		return n.handlePreVote(req) // changes nothing on our side
 	}
 
+	// if we heard from a live leader less than an election timeout ago, this
+	// candidate is out of date or cut off. ignore it completely, don't even
+	// take its term (raft thesis 4.2.3). leader leases depend on this: a
+	// leader knows nobody will vote someone else in while its lease is good.
+	if req.Term > n.currentTerm && n.hearsFromLeader() {
+		return &raftpb.RequestVoteResponse{Term: n.currentTerm}
+	}
+
 	// newer term always wins, even if we end up not voting
 	if req.Term > n.currentTerm {
 		n.becomeFollower(req.Term)
@@ -105,4 +113,9 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 
 	resp.Success = true
 	return resp
+}
+
+// caller holds n.mu
+func (n *Node) hearsFromLeader() bool {
+	return n.state == Leader || time.Since(n.lastLeaderContact) < n.cfg.ElectionTimeoutMin
 }
