@@ -172,3 +172,49 @@ func (c *Client) Leader() string {
 	defer c.mu.Unlock()
 	return c.leader
 }
+
+// AddNode adds a node to the cluster (start it with -join first)
+func (c *Client) AddNode(ctx context.Context, n *kvpb.NodeInfo) ([]*kvpb.NodeInfo, error) {
+	return c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+		return cl.AddNode(ctx, &kvpb.AddNodeRequest{Node: n})
+	})
+}
+
+func (c *Client) RemoveNode(ctx context.Context, id string) ([]*kvpb.NodeInfo, error) {
+	return c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+		return cl.RemoveNode(ctx, &kvpb.RemoveNodeRequest{Id: id})
+	})
+}
+
+// Members asks any node, it doesn't have to be the leader
+func (c *Client) Members(ctx context.Context) ([]*kvpb.NodeInfo, string, error) {
+	var leader string
+	nodes, err := c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+		r, err := cl.Members(ctx, &kvpb.MembersRequest{})
+		if r != nil {
+			leader = r.Leader
+		}
+		return r, err
+	})
+	return nodes, leader, err
+}
+
+func (c *Client) membership(ctx context.Context, call func(context.Context, kvpb.KVClient) (*kvpb.MembershipResponse, error)) ([]*kvpb.NodeInfo, error) {
+	var nodes []*kvpb.NodeInfo
+	var changeErr error
+	err := c.do(ctx, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+		r, err := call(ctx, cl)
+		if err != nil {
+			return 0, "", err
+		}
+		nodes = r.Nodes
+		if r.Error != "" {
+			changeErr = errors.New(r.Error)
+		}
+		return r.Status, r.LeaderHint, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return nodes, changeErr
+}

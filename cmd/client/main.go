@@ -3,6 +3,9 @@
 //	raftctl put user:1 sakshi
 //	raftctl get user:1
 //	raftctl delete user:1
+//	raftctl members
+//	raftctl add-node n4 localhost:7004 localhost:8004
+//	raftctl remove-node n4
 package main
 
 import (
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Sakshi3027/raft-kv/client"
+	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 )
 
 func main() {
@@ -22,10 +26,14 @@ func main() {
 	verbose := flag.Bool("v", false, "print which node answered")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: raftctl [flags] put <key> <value> | get <key> | delete <key>")
+		fmt.Fprintln(os.Stderr, "       raftctl [flags] members | add-node <id> <raft addr> <client addr> | remove-node <id>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	args := flag.Args()
+	if len(args) == 1 && args[0] == "members" {
+		args = append(args, "")
+	}
 	if len(args) < 2 {
 		flag.Usage()
 		os.Exit(2)
@@ -63,6 +71,29 @@ func main() {
 		if err == nil {
 			fmt.Println("OK")
 		}
+	case "members":
+		var nodes []*kvpb.NodeInfo
+		var leader string
+		nodes, leader, err = c.Members(ctx)
+		if err == nil {
+			printNodes(nodes, leader)
+		}
+	case "add-node":
+		if len(args) != 4 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		var nodes []*kvpb.NodeInfo
+		nodes, err = c.AddNode(ctx, &kvpb.NodeInfo{Id: args[1], RaftAddr: args[2], ClientAddr: args[3]})
+		if err == nil {
+			printNodes(nodes, "")
+		}
+	case "remove-node":
+		var nodes []*kvpb.NodeInfo
+		nodes, err = c.RemoveNode(ctx, key)
+		if err == nil {
+			printNodes(nodes, "")
+		}
 	default:
 		flag.Usage()
 		os.Exit(2)
@@ -74,5 +105,15 @@ func main() {
 	}
 	if *verbose {
 		fmt.Fprintln(os.Stderr, "leader:", c.Leader())
+	}
+}
+
+func printNodes(nodes []*kvpb.NodeInfo, leader string) {
+	for _, n := range nodes {
+		mark := ""
+		if n.Id == leader {
+			mark = "  (leader)"
+		}
+		fmt.Printf("%-4s raft=%-16s client=%s%s\n", n.Id, n.RaftAddr, n.ClientAddr, mark)
 	}
 }
