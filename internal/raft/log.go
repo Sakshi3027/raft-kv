@@ -48,6 +48,7 @@ func (n *Node) truncateFrom(index uint64) {
 		return
 	}
 	n.log = n.log[:index-n.snapIndex-1]
+	n.persistedIndex = min(n.persistedIndex, index-1)
 	if n.cfg.Storage != nil {
 		must("truncate log", n.cfg.Storage.TruncateLog(index))
 	}
@@ -55,10 +56,35 @@ func (n *Node) truncateFrom(index uint64) {
 
 // appendEntries is on disk before it returns, so acking after it is safe
 func (n *Node) appendEntries(entries ...*raftpb.LogEntry) {
+	n.flushLog() // anything still in memory goes first, no gaps on disk
 	if n.cfg.Storage != nil {
 		must("append log", n.cfg.Storage.AppendLog(entries))
 	}
 	n.log = append(n.log, entries...)
+	n.persistedIndex = n.lastIndex()
+}
+
+// appendInMemory is the leader's fast path: the entry goes out to followers
+// right away and the persister writes it to disk in a batch with whatever
+// else arrived (raft thesis 10.2.1). the leader only counts itself toward a
+// majority once its own copy is on disk.
+func (n *Node) appendInMemory(entries ...*raftpb.LogEntry) {
+	n.log = append(n.log, entries...)
+	select {
+	case n.persistKick <- struct{}{}:
+	default:
+	}
+}
+
+// flushLog writes every entry that's only in memory, in one synced write
+func (n *Node) flushLog() {
+	if n.persistedIndex >= n.lastIndex() {
+		return
+	}
+	if n.cfg.Storage != nil {
+		must("append log", n.cfg.Storage.AppendLog(n.entriesFrom(n.persistedIndex+1)))
+	}
+	n.persistedIndex = n.lastIndex()
 }
 
 // compactTo drops everything up to and including index from memory.
@@ -71,4 +97,5 @@ func (n *Node) compactTo(index, term uint64) {
 		n.log = append([]*raftpb.LogEntry(nil), keep...) // let the old array go
 	}
 	n.snapIndex, n.snapTerm = index, term
+	n.persistedIndex = max(n.persistedIndex, index)
 }

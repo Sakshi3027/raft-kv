@@ -16,8 +16,7 @@ func (n *Node) Propose(cmd []byte) (index, term uint64, isLeader bool) {
 		return 0, n.currentTerm, false
 	}
 	e := &raftpb.LogEntry{Index: n.lastIndex() + 1, Term: n.currentTerm, Command: cmd}
-	n.appendEntries(e)
-	n.advanceCommit() // matters for a single node cluster
+	n.appendInMemory(e)
 
 	n.kickReplicators() // don't wait for the next heartbeat tick
 	return e.Index, e.Term, true
@@ -116,7 +115,10 @@ func (n *Node) advanceCommit() {
 		if n.termAt(idx) != n.currentTerm {
 			break // everything below is older too
 		}
-		count := 1 // us
+		count := 0
+		if n.persistedIndex >= idx {
+			count = 1 // us, but only once it's on our disk
+		}
 		for _, m := range n.matchIndex {
 			if m >= idx {
 				count++

@@ -105,6 +105,7 @@ func (n *Node) HandleInstallSnapshot(req *raftpb.InstallSnapshotRequest) *raftpb
 	} else {
 		n.log = nil
 		n.snapIndex, n.snapTerm = idx, term
+		n.persistedIndex = idx
 		if n.cfg.Storage != nil {
 			must("clear log", n.cfg.Storage.TruncateLog(0))
 		}

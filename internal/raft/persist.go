@@ -62,6 +62,7 @@ func (n *Node) load() error {
 	defer n.mu.Unlock()
 	n.currentTerm, n.votedFor = term, vote
 	n.log = log
+	defer func() { n.persistedIndex = n.lastIndex() }()
 	if snapIndex > 0 {
 		n.snapIndex, n.snapTerm, n.snapData = snapIndex, snapTerm, snapData
 		// the snapshot only ever holds committed entries
@@ -69,4 +70,25 @@ func (n *Node) load() error {
 		n.pendingSnap = snapData
 	}
 	return nil
+}
+
+// runPersister is the group commit loop. one fsync covers every entry that
+// was proposed since the last one.
+func (n *Node) runPersister() {
+	defer n.wg.Done()
+	for {
+		select {
+		case <-n.stopCh:
+			return
+		case <-n.persistKick:
+		}
+		n.mu.Lock()
+		if n.persistedIndex < n.lastIndex() {
+			n.flushLog()
+			if n.state == Leader {
+				n.advanceCommit()
+			}
+		}
+		n.mu.Unlock()
+	}
 }

@@ -72,6 +72,9 @@ type Node struct {
 	commitIndex uint64 // highest index known to be on a majority
 	lastApplied uint64 // highest index handed to applyCh
 
+	persistedIndex uint64 // highest index on our own disk
+	persistKick    chan struct{}
+
 	applyCh   chan ApplyMsg
 	applyCond *sync.Cond
 
@@ -91,11 +94,12 @@ type Node struct {
 
 func NewNode(cfg Config, trans Transport) *Node {
 	n := &Node{
-		cfg:     cfg,
-		trans:   trans,
-		state:   Follower,
-		stopCh:  make(chan struct{}),
-		applyCh: make(chan ApplyMsg, 64),
+		cfg:         cfg,
+		trans:       trans,
+		state:       Follower,
+		stopCh:      make(chan struct{}),
+		applyCh:     make(chan ApplyMsg, 64),
+		persistKick: make(chan struct{}, 1),
 	}
 	n.applyCond = sync.NewCond(&n.mu)
 	return n
@@ -110,9 +114,10 @@ func (n *Node) Start() error {
 	n.resetElectionTimer()
 	n.mu.Unlock()
 
-	n.wg.Add(2)
+	n.wg.Add(3)
 	go n.runElectionTimer()
 	go n.runApplier()
+	go n.runPersister()
 	return nil
 }
 
@@ -162,6 +167,9 @@ func (n *Node) becomeFollower(term uint64) {
 		n.votedFor = ""
 		n.leaderID = ""
 		n.persistState()
+	}
+	if n.state == Leader {
+		n.flushLog() // a follower's log is always fully on disk
 	}
 	n.state = Follower
 }
