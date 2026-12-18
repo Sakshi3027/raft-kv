@@ -5,6 +5,7 @@ package client
 import (
 	"context"
 	"crypto/rand"
+	mrand "math/rand/v2"
 	"encoding/hex"
 	"errors"
 	"sync"
@@ -25,6 +26,11 @@ type Client struct {
 	// how long to wait on one node before trying another. a leader that got
 	// partitioned off just hangs on writes, so this is what gets us unstuck.
 	AttemptTimeout time.Duration
+
+	// FollowerReads sends each Get to a random node and lets it answer
+	// (still linearizable, the follower checks with the leader first).
+	// spreads read load instead of putting it all on the leader.
+	FollowerReads bool
 
 	mu     sync.Mutex
 	leader string
@@ -91,9 +97,21 @@ func (c *Client) nextSeq() uint64 {
 
 // do keeps trying until a node answers OK or ctx runs out
 func (c *Client) do(ctx context.Context, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
+	return c.doOn(ctx, c.candidates, true, call)
+}
+
+// anyNode is every address in random order, for follower reads
+func (c *Client) anyNode() []string {
+	out := append([]string(nil), c.addrs...)
+	mrand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	return out
+}
+
+// learnLeader=false for follower reads, where an OK doesn't mean leader
+func (c *Client) doOn(ctx context.Context, order func() []string, learnLeader bool, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
 	backoff := 20 * time.Millisecond
 	for {
-		for _, addr := range c.candidates() {
+		for _, addr := range order() {
 			for addr != "" {
 				cl, err := c.kv(addr)
 				if err != nil {
@@ -107,9 +125,11 @@ func (c *Client) do(ctx context.Context, call func(context.Context, kvpb.KVClien
 				}
 				switch st {
 				case kvpb.Status_OK:
-					c.mu.Lock()
-					c.leader = addr
-					c.mu.Unlock()
+					if learnLeader {
+						c.mu.Lock()
+						c.leader = addr
+						c.mu.Unlock()
+					}
 					return nil
 				case kvpb.Status_NOT_LEADER:
 					if hint == addr {
@@ -155,8 +175,12 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 }
 
 func (c *Client) Get(ctx context.Context, key string) (value []byte, found bool, err error) {
-	err = c.do(ctx, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
-		r, err := cl.Get(ctx, &kvpb.GetRequest{Key: key})
+	order := c.candidates
+	if c.FollowerReads {
+		order = c.anyNode
+	}
+	err = c.doOn(ctx, order, !c.FollowerReads, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+		r, err := cl.Get(ctx, &kvpb.GetRequest{Key: key, AllowFollower: c.FollowerReads})
 		if err != nil {
 			return 0, "", err
 		}

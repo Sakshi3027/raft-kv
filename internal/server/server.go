@@ -141,7 +141,15 @@ func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (resp *kvpb.GetR
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	readIndex, err := s.node.ReadIndex(ctx)
+	var readIndex uint64
+	if req.AllowFollower {
+		readIndex, err = s.node.FollowerReadIndex(ctx)
+		if err != nil {
+			return &kvpb.GetResponse{Status: kvpb.Status_TIMEOUT}, nil
+		}
+	} else {
+		readIndex, err = s.node.ReadIndex(ctx)
+	}
 	if errors.Is(err, raft.ErrNotLeader) {
 		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.leaderHint()}, nil
 	}
