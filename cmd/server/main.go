@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/internal/server"
+	"github.com/Sakshi3027/raft-kv/internal/shard"
 	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
@@ -49,6 +51,7 @@ func main() {
 	advertiseRaft := flag.String("advertise-raft", "", "raft address other nodes should dial (default: -raft-addr)")
 	join := flag.Bool("join", false, "start empty and wait to be added with raftctl add-node")
 	shards := flag.Int("shards", 1, "raft groups to split the keyspace over, every node must use the same number")
+	replicas := flag.Int("replicas", 0, "nodes per raft group, 0 = every node hosts every group. same on every node")
 	leaseReads := flag.Bool("lease-reads", false, "leader answers reads off its lease, no heartbeat round (assumes clocks don't drift much)")
 	flag.Parse()
 	if *advertise == "" {
@@ -62,7 +65,7 @@ func main() {
 	o := options{
 		id: *id, raftAddr: *raftAddr, clientAddr: *clientAddr, advertise: *advertise,
 		advertiseRaft: *advertiseRaft, peers: *peersFlag, dataDir: *dataDir,
-		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join, leaseReads: *leaseReads, shards: *shards,
+		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join, leaseReads: *leaseReads, shards: *shards, replicas: *replicas,
 	}
 	if err := run(log, o); err != nil {
 		log.Error("exiting", "err", err)
@@ -76,7 +79,7 @@ type options struct {
 	snapEvery                                          uint64
 	join                                               bool
 	leaseReads                                         bool
-	shards                                             int
+	shards, replicas                                   int
 }
 
 func run(log *slog.Logger, o options) error {
@@ -138,7 +141,23 @@ func run(log *slog.Logger, o options) error {
 			closers[i]()
 		}
 	}()
+	allIDs := append([]string{id}, peerIDs...)
 	for g := 0; g < o.shards; g++ {
+		owners := shard.Place(allIDs, g, o.replicas)
+		if !slices.Contains(owners, id) {
+			groups = append(groups, server.Group{Owners: owners}) // lives on other nodes
+			continue
+		}
+		var gPeers []string
+		var gMembers []*raftpb.Member
+		for _, m := range members {
+			if slices.Contains(owners, m.Id) {
+				gMembers = append(gMembers, m)
+				if m.Id != id {
+					gPeers = append(gPeers, m.Id)
+				}
+			}
+		}
 		raftDir, kvDir := groupDirs(dataDir, g, o.shards)
 		raftStore, err := storage.Open(raftDir)
 		if err != nil {
@@ -157,10 +176,10 @@ func run(log *slog.Logger, o options) error {
 			return err
 		}
 
-		cfg := raft.DefaultConfig(id, peerIDs)
+		cfg := raft.DefaultConfig(id, gPeers)
 		cfg.Group = uint32(g)
 		cfg.Storage = raftStore
-		cfg.Members = members
+		cfg.Members = gMembers
 		cfg.Join = o.join
 		cfg.LeaseReads = o.leaseReads
 		cfg.OnMembership = func(ms []*raftpb.Member) {
@@ -202,7 +221,12 @@ func run(log *slog.Logger, o options) error {
 		go srv.Serve(lis)
 	}
 
+	hosted := 0
 	for g, node := range nodes {
+		if node == nil {
+			continue
+		}
+		hosted++
 		if err := node.Start(); err != nil {
 			return err
 		}
@@ -218,6 +242,10 @@ func run(log *slog.Logger, o options) error {
 		if o.metricsAddr != "" {
 			go m.WatchGroup(ctx, g, node, 250*time.Millisecond)
 		}
+	}
+
+	if o.shards > 1 {
+		log.Info("raft groups", "hosted", hosted, "total", o.shards, "replicas", o.replicas)
 	}
 
 	if metricsAddr := o.metricsAddr; metricsAddr != "" {
