@@ -142,6 +142,12 @@ func (n *Node) Start() error {
 	}
 	n.mu.Lock()
 	n.resetElectionTimer()
+	if n.cfg.LeaseReads {
+		// we might have acked a leader right before a crash, and that ack
+		// could be holding up its lease. don't hand out votes until the
+		// lease would have run out anyway.
+		n.lastLeaderContact = time.Now()
+	}
 	n.mu.Unlock()
 
 	n.wg.Add(3)

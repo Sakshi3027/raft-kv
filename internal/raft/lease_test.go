@@ -75,3 +75,20 @@ func TestLeaseExpiresWhenCutOff(t *testing.T) {
 		t.Fatalf("isolated leader served a lease read %v after being cut off, lease is %v", lastOK.Sub(cutAt), lease)
 	}
 }
+
+// a node that crashes right after acking the leader comes back and must not
+// help elect someone else while that ack can still be holding up a lease
+func TestRestartedNodeHoldsVotesUnderLeases(t *testing.T) {
+	for _, leases := range []bool{false, true} {
+		cfg := DefaultConfig("n1", []string{"n2", "n3"})
+		cfg.ElectionTimeoutMin, cfg.ElectionTimeoutMax = time.Hour, time.Hour
+		cfg.LeaseReads = leases
+		n := NewNode(cfg, nil)
+		n.Start()
+		got := voteFor(n, 5, "n2")
+		n.Stop()
+		if got == leases {
+			t.Fatalf("leases=%v: vote granted=%v right after start", leases, got)
+		}
+	}
+}
