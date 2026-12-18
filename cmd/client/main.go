@@ -80,6 +80,18 @@ func main() {
 		if err == nil {
 			printNodes(nodes, leader)
 		}
+		// with several raft groups, show who leads each one
+		if n, _ := c.Shards(ctx); err == nil && n > 1 {
+			fmt.Printf("\n%d raft groups, leaders:", n)
+			for g := 0; g < n; g++ {
+				_, l, gerr := c.MembersOf(ctx, g)
+				if gerr != nil {
+					l = "?"
+				}
+				fmt.Printf("  %d=%s", g, l)
+			}
+			fmt.Println()
+		}
 	case "add-node":
 		if len(args) != 4 {
 			flag.Usage()
