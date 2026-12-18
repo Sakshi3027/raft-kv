@@ -15,6 +15,7 @@ import (
 	"github.com/anishathalye/porcupine"
 
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 var seedFlag = flag.Uint64("seed", 0, "replay one seed")
@@ -85,8 +86,9 @@ var model = porcupine.Model{
 
 func runSeed(t *testing.T, seed uint64) error {
 	rng := rand.New(rand.NewPCG(seed, 0))
-	size := 3 + 2*rng.IntN(2) // 3 or 5 nodes
-	c, err := NewCluster(seed, size)
+	size := 3 + 2*rng.IntN(2)           // 3 or 5 nodes
+	c, err := NewCluster(seed, size, 1) // plus one spare the nemesis can add
+	total := size + 1
 	if err != nil {
 		return err
 	}
@@ -138,6 +140,7 @@ func runSeed(t *testing.T, seed uint64) error {
 
 	// nemesis
 	nrng := rand.New(rand.NewPCG(seed, 2))
+	changes := 0
 	for ctx.Err() == nil {
 		time.Sleep(time.Duration(50+nrng.IntN(150)) * time.Millisecond)
 		var alive []string
@@ -146,8 +149,10 @@ func runSeed(t *testing.T, seed uint64) error {
 				alive = append(alive, id)
 			}
 		}
-		switch r := nrng.IntN(10); {
-		case r < 3 && len(alive) > size/2+1:
+		switch r := nrng.IntN(12); {
+		case r >= 10:
+			changes += c.changeMembership(nrng)
+		case r < 3 && len(alive) > total/2+1:
 			c.Crash(alive[nrng.IntN(len(alive))])
 		case r < 5:
 			for _, id := range c.IDs {
@@ -161,7 +166,7 @@ func runSeed(t *testing.T, seed uint64) error {
 		case r < 8:
 			ids := append([]string(nil), c.IDs...)
 			nrng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
-			cut := 1 + nrng.IntN(size/2)
+			cut := 1 + nrng.IntN(total/2)
 			c.Net.Heal()
 			c.Net.Partition(ids[:cut], ids[cut:])
 		default:
@@ -194,7 +199,7 @@ func runSeed(t *testing.T, seed uint64) error {
 	if porcupine.CheckOperationsTimeout(model, history, 30*time.Second) == porcupine.Illegal {
 		return fmt.Errorf("history of %d ops is not linearizable", len(history))
 	}
-	t.Logf("%d nodes, %.0f%% drops, %.0f%% duplicates, %d ops, linearizable", size, drop*100, dup*100, len(history))
+	t.Logf("%d nodes, %d membership changes, %.0f%% drops, %.0f%% duplicates, %d ops, linearizable", size, changes, drop*100, dup*100, len(history))
 	return nil
 }
 
@@ -241,4 +246,39 @@ func (c *Cluster) doFor(rng *rand.Rand, client string, seq uint64, op in, budget
 		time.Sleep(5 * time.Millisecond)
 	}
 	return out{}, false
+}
+
+// changeMembership adds the spare or removes someone, whatever the current
+// leader will take. returns 1 if a change committed.
+func (c *Cluster) changeMembership(rng *rand.Rand) int {
+	l := c.leader()
+	if l == nil {
+		return 0
+	}
+	members := map[string]bool{}
+	for _, m := range l.Members() {
+		members[m.Id] = true
+	}
+	var in, out []string
+	for _, id := range c.IDs {
+		if members[id] {
+			in = append(in, id)
+		} else {
+			out = append(out, id)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	var err error
+	if len(out) > 0 && (len(in) <= 3 || rng.IntN(2) == 0) {
+		err = l.AddMember(ctx, &raftpb.Member{Id: out[rng.IntN(len(out))]})
+	} else if len(in) > 3 {
+		err = l.RemoveMember(ctx, in[rng.IntN(len(in))])
+	} else {
+		return 0
+	}
+	if err != nil {
+		return 0
+	}
+	return 1
 }

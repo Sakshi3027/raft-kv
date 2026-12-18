@@ -29,6 +29,7 @@ type Cluster struct {
 	leaders map[uint64]string       // term -> leader
 	errs    []string
 	restart map[string]int // how many times each node was restarted, for seeding
+	voters  int            // how many of IDs start out in the config, the rest join later
 }
 
 type appliedEntry struct {
@@ -44,7 +45,9 @@ type simNode struct {
 	store  *kv.Store
 }
 
-func NewCluster(seed uint64, size int) (*Cluster, error) {
+// NewCluster starts size voters plus spare nodes that start with -join
+// and only become members if the nemesis adds them
+func NewCluster(seed uint64, size, spares int) (*Cluster, error) {
 	c := &Cluster{
 		Net:     NewNetwork(rand.New(rand.NewPCG(seed, 1))),
 		seed:    seed,
@@ -53,8 +56,9 @@ func NewCluster(seed uint64, size int) (*Cluster, error) {
 		applied: map[uint64]appliedEntry{},
 		leaders: map[uint64]string{},
 		restart: map[string]int{},
+		voters:  size,
 	}
-	for i := 1; i <= size; i++ {
+	for i := 1; i <= size+spares; i++ {
 		id := fmt.Sprintf("n%d", i)
 		c.IDs = append(c.IDs, id)
 		d, err := storage.Open("")
@@ -74,10 +78,15 @@ func NewCluster(seed uint64, size int) (*Cluster, error) {
 func (c *Cluster) start(id string) error {
 	var peers []string
 	hints := map[string]string{}
-	for _, p := range c.IDs {
+	joiner := true
+	for i, p := range c.IDs {
 		hints[p] = p // "address" of a node is just its id here
-		if p != id {
-			peers = append(peers, p)
+		if i < c.voters {
+			if p == id {
+				joiner = false
+			} else {
+				peers = append(peers, p)
+			}
 		}
 	}
 	c.mu.Lock()
@@ -86,6 +95,7 @@ func (c *Cluster) start(id string) error {
 	c.mu.Unlock()
 
 	cfg := raft.DefaultConfig(id, peers)
+	cfg.Join = joiner
 	cfg.ElectionTimeoutMin, cfg.ElectionTimeoutMax = 40*time.Millisecond, 80*time.Millisecond
 	cfg.HeartbeatInterval = 10 * time.Millisecond
 	cfg.MaxBatch = 64
@@ -243,4 +253,16 @@ func (c *Cluster) describe() string {
 		}
 	}
 	return out
+}
+
+// leader returns a live node that thinks it's leader, if any
+func (c *Cluster) leader() *raft.Node {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, n := range c.nodes {
+		if n.raft.Status().State == raft.Leader {
+			return n.raft
+		}
+	}
+	return nil
 }
