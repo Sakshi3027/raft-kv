@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/internal/server"
+	"github.com/Sakshi3027/raft-kv/internal/storage"
 	"github.com/Sakshi3027/raft-kv/internal/transport"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 )
@@ -32,16 +34,17 @@ func main() {
 	clientAddr := flag.String("client-addr", ":8001", "listen address for the client api")
 	peersFlag := flag.String("peers", "", "comma separated id=raftaddr=clientaddr")
 	dataDir := flag.String("data", "", "data dir (empty = in memory)")
+	snapEvery := flag.Uint64("snapshot-every", 1000, "snapshot after this many applied entries, 0 = never")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("node", *id)
-	if err := run(log, *id, *raftAddr, *clientAddr, *peersFlag, *dataDir); err != nil {
+	if err := run(log, *id, *raftAddr, *clientAddr, *peersFlag, *dataDir, *snapEvery); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string) error {
+func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, snapEvery uint64) error {
 	if id == "" {
 		return fmt.Errorf("-id is required")
 	}
@@ -55,16 +58,35 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string) 
 		peerIDs = append(peerIDs, p)
 	}
 
-	store, err := kv.Open(dataDir)
+	raftDir, kvDir := "", ""
+	if dataDir != "" {
+		raftDir, kvDir = filepath.Join(dataDir, "raft"), filepath.Join(dataDir, "kv")
+	}
+	raftStore, err := storage.Open(raftDir)
+	if err != nil {
+		return fmt.Errorf("open raft storage: %w", err)
+	}
+	defer raftStore.Close()
+
+	store, err := kv.Open(kvDir)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer store.Close()
+	// the kv store gets rebuilt from the latest snapshot + the log on every
+	// start. keeping it around would mean replaying entries on top of state
+	// that already has them, which isn't safe for deletes.
+	if err := store.Reset(); err != nil {
+		return err
+	}
 
 	trans := transport.NewClient(raftAddrs)
 	defer trans.Close()
-	node := raft.NewNode(raft.DefaultConfig(id, peerIDs), trans)
+	cfg := raft.DefaultConfig(id, peerIDs)
+	cfg.Storage = raftStore
+	node := raft.NewNode(cfg, trans)
 	fsm := kv.NewFSM(store)
+	fsm.EnableSnapshots(node, snapEvery)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -88,8 +110,12 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string) 
 		go srv.Serve(lis)
 	}
 
-	node.Start()
-	log.Info("started", "raft", raftAddr, "client", clientAddr, "peers", peerIDs)
+	if err := node.Start(); err != nil {
+		return err
+	}
+	st := node.Status()
+	log.Info("started", "raft", raftAddr, "client", clientAddr, "peers", peerIDs,
+		"term", st.Term, "last_index", st.LastIndex, "snapshot", st.SnapIndex)
 	go logChanges(ctx, log, node)
 
 	<-ctx.Done()
