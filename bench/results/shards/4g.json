@@ -1,0 +1,27 @@
+{
+  "label": "4 groups",
+  "nodes": 3,
+  "clients": 64,
+  "duration_s": 15,
+  "read_ratio": 0.5,
+  "value_size": 128,
+  "total_ops_per_sec": 5021.133333333333,
+  "reads": {
+    "count": 37445,
+    "errors": 0,
+    "per_sec": 2496.3333333333335,
+    "p50_ms": 10.371,
+    "p95_ms": 23.68,
+    "p99_ms": 36.221
+  },
+  "writes": {
+    "count": 37872,
+    "errors": 0,
+    "per_sec": 2524.8,
+    "p50_ms": 11.546,
+    "p95_ms": 26.277,
+    "p99_ms": 40.864
+  },
+  "repeats": 3,
+  "groups": 4
+}

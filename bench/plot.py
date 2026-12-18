@@ -145,3 +145,42 @@ if reads:
     out3 = os.path.join(HERE, "..", "docs", "images", "read-modes.png")
     fig.savefig(out3, facecolor="white")
     print("wrote", os.path.normpath(out3))
+
+# multi-raft scale out (bench/scaleout.sh), each node capped at the same cpu
+scale = []
+for path in glob.glob(os.path.join(HERE, "results", "scaleout", "*.json")):
+    scale.append(json.load(open(path)))
+if scale:
+    scale.sort(key=lambda r: (r["nodes"], r["groups"]))
+    labels = [f"{r['nodes']} nodes\n{r['groups']} group{'s' if r['groups'] > 1 else ''}\n"
+              + (f"{r['replicas']} replicas each" if r["replicas"] else "on every node") for r in scale]
+    panels = [
+        ("Throughput", "ops/sec (50% reads)", lambda r: r["total_ops_per_sec"], lambda v: f"{v:,.0f}"),
+        ("p50 write latency", "milliseconds", lambda r: r["writes"]["p50_ms"], lambda v: f"{v:.0f} ms"),
+    ]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.8), dpi=160)
+    for ax, (title, ylabel, get, fmt) in zip(axes, panels):
+        ys = [get(r) for r in scale]
+        colors = ["#b3b3b3"] * (len(scale) - 1) + [COLORS[3]]  # highlight the scale out config
+        ax.bar(range(len(scale)), ys, 0.55, color=colors, zorder=3)
+        for x, y in enumerate(ys):
+            ax.text(x, y, fmt(y), ha="center", va="bottom", color=TEXT, fontsize=10, zorder=4)
+        ax.set_ylim(0, max(ys) * 1.15)
+        ax.set_xticks(range(len(scale)))
+        ax.set_xticklabels(labels, fontsize=9.5, color=TEXT)
+        ax.set_title(title, loc="left", color=TEXT, fontsize=13, fontweight="bold", pad=10)
+        ax.set_ylabel(ylabel, color=MUTED)
+        ax.grid(axis="y", color=GRID, linewidth=1)
+        ax.set_axisbelow(True)
+        ax.tick_params(colors=MUTED, length=0)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color("#cccccc")
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    cpus = scale[0]["cpus_per_node"]
+    fig.text(0.01, 0.01, f"every node a Docker container capped at {cpus:g} cores, 64 clients, median of 3 runs of 15s. "
+             "the load generator shares the same 2 core VM", color=MUTED, fontsize=9)
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    out4 = os.path.join(HERE, "..", "docs", "images", "multi-raft.png")
+    fig.savefig(out4, facecolor="white")
+    print("wrote", os.path.normpath(out4))
