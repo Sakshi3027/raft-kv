@@ -33,16 +33,21 @@ func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
 	}
 	readIndex := n.commitIndex
 	term := n.currentTerm
+	// config can change once we let go of the lock, so take a copy
+	peers, quorum := n.peers(), n.quorum()
+	got := 0
+	if n.isMember(n.cfg.ID) {
+		got = 1
+	}
 	n.mu.Unlock()
 
 	// a partitioned old leader would still think it's leader, so ask around
-	acks := make(chan bool, len(n.peers()))
-	for _, peer := range n.peers() {
+	acks := make(chan bool, len(peers))
+	for _, peer := range peers {
 		go func(peer string) { acks <- n.replicateTo(peer, term) }(peer)
 	}
-	got := 1
-	for range n.peers() {
-		if got >= n.quorum() {
+	for range peers {
+		if got >= quorum {
 			break
 		}
 		select {
@@ -54,7 +59,7 @@ func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
 			return 0, ctx.Err()
 		}
 	}
-	if got < n.quorum() {
+	if got < quorum {
 		return 0, ErrNotLeader
 	}
 	return readIndex, nil
