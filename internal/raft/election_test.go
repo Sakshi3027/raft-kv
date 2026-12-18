@@ -72,6 +72,12 @@ func newCluster(t *testing.T, size int) *cluster {
 
 func newClusterWith(t *testing.T, size int, tweak func(*Config)) *cluster {
 	t.Helper()
+	return newClusterWrapped(t, size, tweak, nil)
+}
+
+// newClusterWrapped lets a test wrap every node's transport before it starts
+func newClusterWrapped(t *testing.T, size int, tweak func(*Config), wrap func(Transport) Transport) *cluster {
+	t.Helper()
 	net := &memNet{nodes: map[string]*Node{}, down: map[string]bool{}}
 	ids := make([]string, size)
 	for i := range ids {
@@ -90,7 +96,11 @@ func newClusterWith(t *testing.T, size int, tweak func(*Config)) *cluster {
 		if tweak != nil {
 			tweak(&cfg)
 		}
-		n := NewNode(cfg, &memTransport{net: net, from: id})
+		var tr Transport = &memTransport{net: net, from: id}
+		if wrap != nil {
+			tr = wrap(tr)
+		}
+		n := NewNode(cfg, tr)
 		net.nodes[id] = n
 		c.nodes = append(c.nodes, n)
 	}

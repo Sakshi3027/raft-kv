@@ -2,6 +2,7 @@ package raft
 
 import (
 	"context"
+	"time"
 
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
@@ -47,6 +48,7 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 	}
 	n.mu.Unlock()
 
+	sent := time.Now() // the lease counts from when we sent, not when they answered
 	ctx, cancel := context.WithTimeout(context.Background(), n.cfg.HeartbeatInterval)
 	defer cancel()
 	resp, err := n.trans.AppendEntries(ctx, peer, req)
@@ -63,6 +65,9 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 	}
 	if n.state != Leader || n.currentTerm != term {
 		return false
+	}
+	if sent.After(n.peerAck[peer]) {
+		n.peerAck[peer] = sent // it answered us as leader for this term
 	}
 
 	if resp.Success {

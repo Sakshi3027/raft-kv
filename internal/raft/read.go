@@ -32,6 +32,10 @@ func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
 		}
 	}
 	readIndex := n.commitIndex
+	if n.hasLease() {
+		n.mu.Unlock()
+		return readIndex, nil // a majority vouched for us recently enough, see lease.go
+	}
 	term := n.currentTerm
 	// config can change once we let go of the lock, so take a copy
 	peers, quorum := n.peers(), n.quorum()

@@ -39,6 +39,12 @@ type Config struct {
 	HeartbeatInterval  time.Duration
 	MaxBatch           int // max entries per AppendEntries, 0 = no limit
 
+	// LeaseReads lets the leader answer reads without a heartbeat round
+	// while it holds a lease, see lease.go. off by default because it
+	// assumes clocks don't drift apart by more than LeaseSafety.
+	LeaseReads  bool
+	LeaseSafety float64 // fraction of ElectionTimeoutMin the lease lasts, default 0.9
+
 	// Rand picks election timeouts. nil = the global source. the simulator
 	// passes a seeded one so a run's timing choices replay from its seed.
 	Rand *rand.Rand
@@ -104,6 +110,7 @@ type Node struct {
 	nextIndex  map[string]uint64 // next entry to send each peer
 	matchIndex map[string]uint64 // highest entry known to be on each peer
 	kicks      map[string]chan struct{}
+	peerAck    map[string]time.Time // when we sent the last AppendEntries each peer answered, for the lease
 
 	electionDeadline  time.Time
 	lastLeaderContact time.Time // last valid AppendEntries/InstallSnapshot, for pre-vote

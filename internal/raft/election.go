@@ -114,6 +114,7 @@ func (n *Node) becomeLeader() {
 	// start optimistic, back up on rejections
 	n.nextIndex = make(map[string]uint64, len(n.peers()))
 	n.matchIndex = make(map[string]uint64, len(n.peers()))
+	n.peerAck = map[string]time.Time{} // no lease until a majority answers us
 	for _, p := range n.peers() {
 		n.nextIndex[p] = n.lastIndex() + 1
 	}
