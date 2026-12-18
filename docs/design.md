@@ -57,7 +57,30 @@ so reads use ReadIndex:
 
 a brand new leader can't do this right away. its commitIndex might be behind what the previous leader acked, because it only learns what's committed once something from its own term commits. that's why every new leader appends an empty entry as soon as it wins. ReadIndex waits for that entry to commit before serving anything.
 
-the trade-off: every read costs one heartbeat round trip. leader leases would remove that but depend on bounded clock drift, which I didn't want to assume.
+the trade-off: every read costs one heartbeat round trip (batched, so many reads share one round, but it's still a round trip).
+
+### leader leases (opt-in, `-lease-reads`)
+
+thesis section 6.4.1. the leader remembers when it *sent* each AppendEntries that a follower acked. take the time of the quorum-th most recent ack, add ElectionTimeoutMin x 0.9, and that's when the lease runs out. until then it answers reads straight from commitIndex, no round trip.
+
+why it's safe: a follower that acked at time t won't vote for anyone else until t + ElectionTimeoutMin (the vote guard in rpc.go ignores RequestVote with a higher term while a live leader is heard from). so no new leader can exist before the lease runs out. using the send time instead of the receive time makes it a bit shorter than it could be, never longer.
+
+two things it depends on:
+
+- **clock rates.** the leader and followers measure the same window on different clocks. the 0.9 factor covers normal drift, not a clock that jumps.
+- **restarts.** a follower that acks, crashes and restarts has forgotten that it was holding up a lease. so with leases on, a node treats startup as if it just heard from a leader and won't vote for one election timeout. `TestRestartedNodeHoldsVotesUnderLeases` covers it.
+
+the simulator picks leases on or off per seed. with the lease made 20x too long on purpose, it flags non-linearizable histories, so the checks do see lease bugs.
+
+### follower reads
+
+a follower that gets a Get with `allow_follower` asks the leader for a read index over a small ReadIndex rpc. the leader runs the normal ReadIndex (or answers off its lease), the follower waits until it has applied that far and reads its own state machine. same guarantee as reading at the leader, just more nodes doing the work.
+
+### numbers
+
+![read modes](images/read-modes.png)
+
+leases nearly double read throughput on a 90% read workload. follower reads are slower here, but that's this box: three nodes share two cores, so spreading reads only adds a hop. on separate machines they move load off the leader.
 
 ## batching and group commit
 
@@ -158,6 +181,4 @@ all nodes on one 2 core VM, so treat these as relative, not absolute. 3 nodes be
 
 - **learners**, so a new node catches up before it votes
 - **pipelining**: more than one AppendEntries in flight per follower
-- **leader leases** for reads without a heartbeat round, if bounded clock drift is acceptable
 - **chunked snapshots** so a big state doesn't go in one gRPC message
-- **follower reads** using ReadIndex forwarded from followers, to spread read load

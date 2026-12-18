@@ -46,6 +46,8 @@ Every read and write is linearizable: all clients see one history, as if there w
 | Simulator sanity: the same broken reads | Caught by about half of the seeds |
 | Membership changes in the simulator: the nemesis adds and removes nodes mid-chaos | Still linearizable, 69 changes across 40 seeds in one run |
 | Replace a node over gRPC: add n4, remove and kill an original | Every key still readable, n4 serves reads on its own |
+| Lease reads and follower reads in the simulator, picked per seed | Still linearizable across 40 seeds with every combination of the two |
+| Simulator sanity: leases made 20x too long | Flagged as not linearizable |
 
 **Performance** (full method and caveats in [docs/design.md](docs/design.md))
 
@@ -66,6 +68,20 @@ Every read and write is linearizable: all clients see one history, as if there w
 - All nodes ran on one 2-core VM with every write fsynced, so the absolute numbers mostly measure that machine, and tail latency at 64 clients is mostly CPU contention. The comparisons are the useful part. Each number is the median of 3 runs.
 
 ![Throughput before and after batching and group commit](docs/images/batching-before-after.png)
+
+**Reads** (3 nodes, 90% reads, `./bench/reads.sh`)
+
+![Throughput and read latency for each read mode](docs/images/read-modes.png)
+
+| Read mode | Ops/sec, 16 clients | Ops/sec, 64 clients | p50 read, 64 clients |
+|---|---|---|---|
+| ReadIndex (default) | 5,381 | 6,551 | 8.9 ms |
+| Leader lease | 9,393 | 12,577 | 4.0 ms |
+| Follower reads | 4,130 | 5,183 | 11.3 ms |
+| Follower reads + lease | 5,898 | 9,280 | 5.8 ms |
+
+- **Leases nearly double read throughput.** The leader stops paying a heartbeat round per read and answers from its lease while a majority has recently acked it.
+- **Follower reads lose on this box**, because all three nodes share the same two cores, so spreading reads adds a network hop without adding capacity. On separate machines they take read load off the leader, and with leases on the leader answers their read index requests without a heartbeat round.
 
 ## Architecture
 
@@ -98,6 +114,8 @@ A follower that receives a request answers NOT_LEADER with the leader's address,
 - **Nothing is acknowledged until it is on disk on a majority.** Term and vote are saved before answering a vote request, and log entries are saved before a follower acks. A node that crashes and comes back can never vote twice in a term or forget an entry it agreed to.
 - **A leader only commits entries from its own term.** Older entries can sit on a majority and still be overwritten (section 5.4.2 of the paper). They commit along with a newer entry instead.
 - **Reads use ReadIndex, not the leader's local state.** A leader that was cut off still believes it leads. Before every read it confirms leadership with a majority, and every new leader commits an empty entry first so it knows what is committed.
+- **Leader leases are opt-in.** With `-lease-reads`, a leader that a majority acked within the last 90% of the minimum election timeout answers reads without a heartbeat round. It's safe because followers refuse to vote while they still hear from a leader, and a restarted node holds its vote for one election timeout. It does assume clocks tick at about the same rate, which is why it's off by default.
+- **Followers can serve reads too.** A follower asks the leader for a read index, waits until it has applied that far, and answers from its own copy. Still linearizable, and the client opts in per request.
 - **Pre-vote before every election.** A node asks "would you vote for me?" before raising its term, and peers that hear from a healthy leader say no. A node coming back from a partition can't knock out a working leader.
 - **The key-value store is rebuilt on every start.** It is restored from the latest snapshot plus the log after it, so a restart can never apply a delete or an overwrite twice.
 - **Writes are applied exactly once.** Every write carries a client id and sequence number. The dedup table lives in the state machine and travels inside snapshots.
@@ -114,7 +132,7 @@ Go, gRPC, Protocol Buffers, BadgerDB, Prometheus, Docker Compose, porcupine (lin
 
 | Folder | Contents |
 |---|---|
-| `internal/raft` | Elections, pre-vote, replication with batching and group commit, commit rule, ReadIndex, snapshots, membership changes |
+| `internal/raft` | Elections, pre-vote, replication with batching and group commit, commit rule, ReadIndex, leader leases, follower reads, snapshots, membership changes |
 | `internal/storage` | Durable term, vote, log and snapshot on BadgerDB with synced writes |
 | `internal/kv` | The state machine: applies committed commands, dedups retries, snapshots and restores itself |
 | `internal/transport` | gRPC between nodes |
@@ -145,6 +163,7 @@ In another terminal:
 ./bin/raftctl put user:1 sakshi
 ./bin/raftctl get user:1
 ./bin/raftctl -addrs localhost:8003 get user:1    # a follower redirects to the leader
+./bin/raftctl -addrs localhost:8003 -follower get user:1    # or answers itself
 ```
 
 Kill whichever node is leading and the next command still works.
@@ -191,6 +210,7 @@ make race          # every test with the race detector
 make chaos         # the full fault injection suite, about 30 seconds
 make sim           # 50 seeded simulations, SIM_SEEDS=500 make sim for a long soak
 ./bench/run.sh     # 3 and 5 node clusters at 4, 16 and 64 clients
+./bench/reads.sh   # read heavy, ReadIndex vs lease vs follower reads
 python3 bench/plot.py
 ```
 
@@ -202,6 +222,7 @@ python3 bench/plot.py
 - **The fault tests caught a shutdown race.** The store could close while committed entries were still being applied to it. Ordinary tests shut down calmly and never hit it.
 - **Group commit first made tail latency worse.** The leader held its main lock while waiting on fsync, which stalled heartbeats and reads behind the disk. Moving the fsync off the lock, with an epoch check so a stale batch can never overwrite a newer log, fixed it.
 - **Membership changes found two bugs on day one.** A `-join` node given its own address thought it was a one-node cluster and elected itself. And ReadIndex read the peer list after releasing a lock, which was only safe while the config never changed. The live test and the simulator caught one each.
+- **Leases needed a fix nobody talks about.** A follower that acks the leader, crashes and restarts right away has forgotten it was vouching for a lease, and can vote in a new leader while the old one still serves reads. With leases on, a node now holds its vote for one election timeout after starting. I also made the lease too long on purpose to check that the simulator notices, and it does.
 - **The obvious commit rule is wrong.** Committing as soon as a majority has an entry looks right and isn't. Getting this one right meant reading figure 8 of the paper several times.
 
 ## Known limitations
@@ -209,7 +230,7 @@ python3 bench/plot.py
 - **No learners.** A new node votes as soon as it's added, before it has caught up. Adding it as a non-voting learner first would avoid a short dip in availability on small clusters.
 - **Addresses are part of the replicated config.** A node that comes back on a different address needs a remove and add, same as etcd.
 - **One AppendEntries in flight per follower.** Batching is in, pipelining several requests per follower is not.
-- **Every read costs a heartbeat round.** Leader leases would remove it, at the price of trusting bounded clock drift.
+- **Leases trust clocks.** They assume clock rates on different nodes stay close, which holds on normal hardware but not under a badly misbehaving VM clock. That's why they're off by default.
 - **Snapshots go in one message.** Very large state would need chunked InstallSnapshot.
 - **Benchmarks ran on one 2-core VM.** Treat them as relative, not as production capacity.
 
