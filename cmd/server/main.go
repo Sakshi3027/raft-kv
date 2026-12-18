@@ -38,16 +38,20 @@ func main() {
 	dataDir := flag.String("data", "", "data dir (empty = in memory)")
 	snapEvery := flag.Uint64("snapshot-every", 1000, "snapshot after this many applied entries, 0 = never")
 	metricsAddr := flag.String("metrics-addr", ":9001", "listen address for /metrics and /healthz, empty = off")
+	advertise := flag.String("advertise-client", "", "client address to hand out in leader hints (default: -client-addr)")
 	flag.Parse()
+	if *advertise == "" {
+		*advertise = advertiseAddr(*clientAddr)
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("node", *id)
-	if err := run(log, *id, *raftAddr, *clientAddr, *peersFlag, *dataDir, *snapEvery, *metricsAddr); err != nil {
+	if err := run(log, *id, *raftAddr, *clientAddr, *advertise, *peersFlag, *dataDir, *snapEvery, *metricsAddr); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, snapEvery uint64, metricsAddr string) error {
+func run(log *slog.Logger, id, raftAddr, clientAddr, advertise, peersFlag, dataDir string, snapEvery uint64, metricsAddr string) error {
 	if id == "" {
 		return fmt.Errorf("-id is required")
 	}
@@ -55,7 +59,7 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, 
 	if err != nil {
 		return err
 	}
-	clientAddrs[id] = advertise(clientAddr)
+	clientAddrs[id] = advertise
 	var peerIDs []string
 	for p := range raftAddrs {
 		peerIDs = append(peerIDs, p)
@@ -172,7 +176,7 @@ func parsePeers(s string) (raftAddrs, clientAddrs map[string]string, err error) 
 }
 
 // ":8001" isn't something a client can dial from elsewhere, use localhost
-func advertise(addr string) string {
+func advertiseAddr(addr string) string {
 	if strings.HasPrefix(addr, ":") {
 		return "localhost" + addr
 	}

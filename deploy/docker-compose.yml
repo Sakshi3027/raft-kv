@@ -1,0 +1,46 @@
+# 3 node cluster + prometheus
+#   make cluster-up
+#   raftctl put user:1 sakshi        (talks to localhost:8001-8003)
+#   open http://localhost:9090
+#
+# clients run on the host, so leader hints point at the published
+# localhost ports. nodes talk to each other by service name.
+
+x-node: &node
+  build: ..
+  image: raft-kv:dev
+  restart: unless-stopped
+
+services:
+  n1:
+    <<: *node
+    command: ["-id", "n1", "-advertise-client", "localhost:8001",
+              "-peers", "n2=n2:7000=localhost:8002,n3=n3:7000=localhost:8003"]
+    ports: ["8001:8000", "9101:9000"]
+    volumes: ["n1-data:/data"]
+
+  n2:
+    <<: *node
+    command: ["-id", "n2", "-advertise-client", "localhost:8002",
+              "-peers", "n1=n1:7000=localhost:8001,n3=n3:7000=localhost:8003"]
+    ports: ["8002:8000", "9102:9000"]
+    volumes: ["n2-data:/data"]
+
+  n3:
+    <<: *node
+    command: ["-id", "n3", "-advertise-client", "localhost:8003",
+              "-peers", "n1=n1:7000=localhost:8001,n2=n2:7000=localhost:8002"]
+    ports: ["8003:8000", "9103:9000"]
+    volumes: ["n3-data:/data"]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-lifecycle"]
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+    depends_on: [n1, n2, n3]
+
+volumes:
+  n1-data:
+  n2-data:
+  n3-data:

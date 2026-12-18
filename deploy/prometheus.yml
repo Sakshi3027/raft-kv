@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 2s # small cluster, short demo, want to see elections
+
+scrape_configs:
+  - job_name: raft-kv
+    static_configs:
+      - targets: ["n1:9000", "n2:9000", "n3:9000"]
