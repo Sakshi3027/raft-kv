@@ -14,11 +14,43 @@ i'm building this to actually understand how consensus works instead of just rea
 - `go test -race` + my own fault injection harness
 - docker compose + prometheus
 
+## quickstart
+
+needs go 1.26+.
+
+```
+make cluster          # 3 nodes on localhost, ctrl-c to stop
+```
+
+in another terminal:
+
+```
+go build -o bin/raftctl ./cmd/client
+./bin/raftctl put user:1 sakshi
+./bin/raftctl get user:1
+./bin/raftctl delete user:1
+```
+
+you can point raftctl at any node (`-addrs localhost:8003`), followers just send it to the leader. kill whichever node is leader and the next command still works, the other two elect a new one in a few hundred ms.
+
+## demo
+
+![cluster startup](docs/images/cluster-startup.png)
+
+n2 wins the first election, the client finds it on its own, and the get through n3 (a follower) still returns the right value.
+
+## how a request flows
+
+- **write**: client -> leader -> appended to the leader's log -> sent to followers -> once a majority has it, it's committed -> applied to badger -> client gets OK
+- **read**: no log entry. the leader checks with a majority that it's still leader (readindex), waits until its store has applied up to that point, then reads. this is what stops a partitioned old leader from returning stale data
+- **follower gets a request**: replies NOT_LEADER with the leader's address, client retries there
+
 ## layout
 
 ```
 cmd/server         runs one node
 cmd/client         raftctl, small cli
+client/            go client lib (finds the leader, retries)
 proto/             grpc definitions
 internal/raft      election, replication, commit
 internal/storage   term, vote, log on disk
@@ -27,6 +59,7 @@ internal/transport grpc between nodes
 internal/server    client api, redirect to leader
 internal/metrics   prometheus stuff
 test/fault         kill / partition harness
+test/integration   real grpc nodes on localhost
 deploy/            compose + prometheus config
 bench/             load tests
 docs/              design notes
@@ -38,7 +71,7 @@ docs/              design notes
 - [x] leader election
 - [x] log replication
 - [x] kv state machine
-- [ ] client api + leader redirect
+- [x] client api + leader redirect
 - [ ] persistence + snapshots
 - [ ] fault injection tests
 - [ ] docker compose + metrics

@@ -1,4 +1,4 @@
-.PHONY: build test race vet fmt clean proto
+.PHONY: build test race vet fmt clean proto cluster
 
 build:
 	go build -o bin/raft-kv ./cmd/server
@@ -21,3 +21,6 @@ clean:
 
 proto:
 	./scripts/genproto.sh
+
+cluster:
+	./scripts/cluster.sh
