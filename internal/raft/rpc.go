@@ -68,6 +68,12 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 	if req.Term < n.currentTerm {
 		return resp
 	}
+	// the code below trusts each entry's index and term. a request that
+	// doesn't line up would leave holes or reordered terms in the log, so
+	// it gets refused before it touches anything (found by FuzzAppendEntries)
+	if !wellFormed(req) {
+		return resp
+	}
 
 	// valid leader for this term. if we were a candidate we lost.
 	n.becomeFollower(req.Term)
@@ -118,4 +124,17 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 // caller holds n.mu
 func (n *Node) hearsFromLeader() bool {
 	return n.state == Leader || time.Since(n.lastLeaderContact) < n.cfg.ElectionTimeoutMin
+}
+
+// wellFormed: entries follow prevLogIndex one by one, terms never go down
+// and never pass the leader's own term
+func wellFormed(req *raftpb.AppendEntriesRequest) bool {
+	prevTerm := req.PrevLogTerm
+	for i, e := range req.Entries {
+		if e.Index != req.PrevLogIndex+1+uint64(i) || e.Term < prevTerm || e.Term > req.Term {
+			return false
+		}
+		prevTerm = e.Term
+	}
+	return true
 }
