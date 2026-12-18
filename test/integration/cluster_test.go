@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/Sakshi3027/raft-kv/client"
 	"github.com/Sakshi3027/raft-kv/internal/kv"
@@ -362,5 +365,29 @@ func TestFullRestartKeepsData(t *testing.T) {
 		if !found || string(v) != fmt.Sprint(i) {
 			t.Fatalf("k%d = %q (found %v) after restart", i, v, found)
 		}
+	}
+}
+
+// an empty key used to get into the log and stop every node that applied it
+func TestBadKeyIsRejected(t *testing.T) {
+	_, addrs := startCluster(t, 3)
+	c := client.New(addrs)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := c.Put(ctx, "", []byte("x"))
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("put with an empty key: got %v, want InvalidArgument", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("client kept retrying a request no node will take (%v)", time.Since(start))
+	}
+	if err := c.Put(ctx, strings.Repeat("k", kv.MaxKeySize+1), []byte("x")); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized key: got %v", err)
+	}
+	// and the cluster is fine afterwards
+	if err := c.Put(ctx, "ok", []byte("1")); err != nil {
+		t.Fatal(err)
 	}
 }

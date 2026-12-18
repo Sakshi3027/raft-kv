@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/Sakshi3027/raft-kv/internal/shard"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
@@ -172,6 +174,9 @@ func (c *Client) doOn(ctx context.Context, order func() []string, group int, cal
 				rctx, cancel := context.WithTimeout(ctx, c.AttemptTimeout)
 				st, hint, err := call(rctx, cl)
 				cancel()
+				if status.Code(err) == codes.InvalidArgument {
+					return err // no node will take this one, don't retry
+				}
 				if err != nil {
 					break // node down or stuck, try the next one
 				}

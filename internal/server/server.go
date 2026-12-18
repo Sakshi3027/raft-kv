@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/Sakshi3027/raft-kv/internal/kv"
 	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
@@ -98,7 +101,19 @@ func (s *Server) SetMembers(members []*raftpb.Member) {
 	}
 }
 
+// badKey turns a key the store can't hold into an error before it gets
+// anywhere near the log
+func badKey(key string) error {
+	if err := kv.ValidKey(key); err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	return nil
+}
+
 func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
+	if err := badKey(req.Key); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	g := s.groupFor(req.Key)
 	st, err := s.write(ctx, g, &kvpb.Command{
@@ -112,6 +127,9 @@ func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutRespon
 }
 
 func (s *Server) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
+	if err := badKey(req.Key); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	g := s.groupFor(req.Key)
 	st, err := s.write(ctx, g, &kvpb.Command{
@@ -165,6 +183,9 @@ func (s *Server) write(ctx context.Context, g Group, cmd *kvpb.Command) (kvpb.St
 // Get doesn't go through the log. ReadIndex confirms we're still leader,
 // then we wait until the store has caught up to that point and read it.
 func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (resp *kvpb.GetResponse, err error) {
+	if err := badKey(req.Key); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() {
 		var st kvpb.Status
