@@ -5,9 +5,11 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Sakshi3027/raft-kv/internal/kv"
+	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 )
@@ -19,10 +21,24 @@ type Server struct {
 	fsm         *kv.FSM
 	clientAddrs map[string]string // node id -> client api address, for leader hints
 	timeout     time.Duration
+	metrics     *metrics.Metrics // nil = not recorded
 }
 
 func New(node *raft.Node, fsm *kv.FSM, clientAddrs map[string]string) *Server {
 	return &Server{node: node, fsm: fsm, clientAddrs: clientAddrs, timeout: 2 * time.Second}
+}
+
+func (s *Server) WithMetrics(m *metrics.Metrics) *Server {
+	s.metrics = m
+	return s
+}
+
+func (s *Server) record(op string, start time.Time, st kvpb.Status, err error) {
+	status := strings.ToLower(st.String())
+	if err != nil {
+		status = "error"
+	}
+	s.metrics.Observe(op, status, time.Since(start))
 }
 
 func (s *Server) leaderHint() string {
@@ -30,9 +46,11 @@ func (s *Server) leaderHint() string {
 }
 
 func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
+	start := time.Now()
 	st, err := s.write(ctx, &kvpb.Command{
 		Op: kvpb.Command_PUT, Key: req.Key, Value: req.Value, ClientId: req.ClientId, Seq: req.Seq,
 	})
+	s.record("put", start, st, err)
 	if err != nil {
 		return nil, err
 	}
@@ -40,9 +58,11 @@ func (s *Server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutRespon
 }
 
 func (s *Server) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
+	start := time.Now()
 	st, err := s.write(ctx, &kvpb.Command{
 		Op: kvpb.Command_DELETE, Key: req.Key, ClientId: req.ClientId, Seq: req.Seq,
 	})
+	s.record("delete", start, st, err)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +106,15 @@ func (s *Server) write(ctx context.Context, cmd *kvpb.Command) (kvpb.Status, err
 
 // Get doesn't go through the log. ReadIndex confirms we're still leader,
 // then we wait until the store has caught up to that point and read it.
-func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
+func (s *Server) Get(ctx context.Context, req *kvpb.GetRequest) (resp *kvpb.GetResponse, err error) {
+	start := time.Now()
+	defer func() {
+		var st kvpb.Status
+		if resp != nil {
+			st = resp.Status
+		}
+		s.record("get", start, st, err)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/Sakshi3027/raft-kv/internal/kv"
+	"github.com/Sakshi3027/raft-kv/internal/metrics"
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/internal/server"
 	"github.com/Sakshi3027/raft-kv/internal/storage"
@@ -35,16 +37,17 @@ func main() {
 	peersFlag := flag.String("peers", "", "comma separated id=raftaddr=clientaddr")
 	dataDir := flag.String("data", "", "data dir (empty = in memory)")
 	snapEvery := flag.Uint64("snapshot-every", 1000, "snapshot after this many applied entries, 0 = never")
+	metricsAddr := flag.String("metrics-addr", ":9001", "listen address for /metrics and /healthz, empty = off")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("node", *id)
-	if err := run(log, *id, *raftAddr, *clientAddr, *peersFlag, *dataDir, *snapEvery); err != nil {
+	if err := run(log, *id, *raftAddr, *clientAddr, *peersFlag, *dataDir, *snapEvery, *metricsAddr); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, snapEvery uint64) error {
+func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, snapEvery uint64, metricsAddr string) error {
 	if id == "" {
 		return fmt.Errorf("-id is required")
 	}
@@ -103,7 +106,8 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, 
 	raftSrv := grpc.NewServer()
 	transport.RegisterRaft(raftSrv, node)
 	kvSrv := grpc.NewServer()
-	kvpb.RegisterKVServer(kvSrv, server.New(node, fsm, clientAddrs))
+	m := metrics.New(id)
+	kvpb.RegisterKVServer(kvSrv, server.New(node, fsm, clientAddrs).WithMetrics(m))
 
 	for addr, srv := range map[string]*grpc.Server{raftAddr: raftSrv, clientAddr: kvSrv} {
 		lis, err := net.Listen("tcp", addr)
@@ -120,6 +124,17 @@ func run(log *slog.Logger, id, raftAddr, clientAddr, peersFlag, dataDir string, 
 	log.Info("started", "raft", raftAddr, "client", clientAddr, "peers", peerIDs,
 		"term", st.Term, "last_index", st.LastIndex, "snapshot", st.SnapIndex)
 	go logChanges(ctx, log, node)
+
+	if metricsAddr != "" {
+		go m.Watch(ctx, node, 250*time.Millisecond)
+		msrv := &http.Server{Addr: metricsAddr, Handler: m.Handler()}
+		go func() {
+			if err := msrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Error("metrics server", "err", err)
+			}
+		}()
+		defer msrv.Close()
+	}
 
 	<-ctx.Done()
 	log.Info("shutting down")
