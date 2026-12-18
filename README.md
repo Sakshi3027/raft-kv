@@ -4,7 +4,20 @@
 
 a key-value store in go that stays consistent across nodes using raft.
 
-i'm building this to actually understand how consensus works instead of just reading the paper. the idea: run 3 or 5 nodes, one gets elected leader, every write has to reach a majority before it's acked, and the cluster should keep working when i kill nodes or cut the network.
+i built this to actually understand how consensus works instead of just reading the paper. 3 or 5 nodes, one gets elected leader, every write has to reach a majority before it's acked, and the cluster keeps working when nodes die or the network splits. raft is written from scratch, no raft library.
+
+![architecture](docs/images/architecture.png)
+
+what's in it:
+
+- leader election with **pre-vote**, log replication with fast backtracking, the section 5.4.2 commit rule
+- linearizable reads with **ReadIndex** (+ a no-op entry from every new leader), no stale reads from a cut off leader
+- term, vote and log **synced to disk** before replying, **snapshots** + InstallSnapshot for followers that fall behind
+- **exactly once writes**: client id + sequence number, dedup table survives snapshots
+- a **fault injection harness** + chaos test with a **porcupine linearizability check**
+- **prometheus** metrics, **docker compose**, a load generator and benchmarks
+
+the full reasoning behind each piece is in [docs/design.md](docs/design.md).
 
 ## stack
 
@@ -13,6 +26,7 @@ i'm building this to actually understand how consensus works instead of just rea
 - badgerdb for storage
 - `go test -race` + my own fault injection harness
 - docker compose + prometheus
+- porcupine for linearizability checking
 
 ## quickstart
 
@@ -22,10 +36,9 @@ needs go 1.26+.
 make cluster          # 3 nodes on localhost, ctrl-c to stop
 ```
 
-in another terminal:
+in another terminal (`make cluster` already built raftctl into `bin/`):
 
 ```
-go build -o bin/raftctl ./cmd/client
 ./bin/raftctl put user:1 sakshi
 ./bin/raftctl get user:1
 ./bin/raftctl delete user:1
@@ -108,6 +121,26 @@ killing the leader of a live cluster, writes pause for ~250ms while n3 gets elec
 
 ![chaos tests](docs/images/chaos-tests.png)
 
+## benchmarks
+
+```
+./bench/run.sh          # 3 node and 5 node cluster, 4 / 16 / 64 clients, 15s each
+python3 bench/plot.py   # -> docs/images/benchmarks.png
+```
+
+![benchmarks](docs/images/benchmarks.png)
+
+| nodes | clients | ops/sec | p50 write | p99 write | p99 read |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 4 | 2,586 | 1.6 ms | 4.9 ms | 3.9 ms |
+| 3 | 16 | 3,252 | 4.6 ms | 20.3 ms | 11.4 ms |
+| 3 | 64 | 3,945 | 14.2 ms | 62.7 ms | 52.8 ms |
+| 5 | 4 | 1,865 | 2.2 ms | 5.4 ms | 4.7 ms |
+| 5 | 16 | 2,266 | 6.3 ms | 23.9 ms | 17.6 ms |
+| 5 | 64 | 2,045 | 25.9 ms | 78.3 ms | 80.0 ms |
+
+50% reads, 128 byte values, every write fsynced. all nodes ran on one 2 core VM, so the absolute numbers mostly say how fast two cores can fsync. the useful part is the comparison: 5 nodes is slower at every load because each write waits for 3 acks instead of 2. that's the price of surviving two failures instead of one. raw results are in `bench/results/`.
+
 ## what's on disk
 
 each node keeps two badger dbs under `-data`:
@@ -124,7 +157,7 @@ cmd/server         runs one node
 cmd/client         raftctl, small cli
 client/            go client lib (finds the leader, retries)
 proto/             grpc definitions
-internal/raft      election, replication, commit
+internal/raft      election, pre-vote, replication, commit, readindex, snapshots
 internal/storage   term, vote, log on disk
 internal/kv        state machine + snapshots
 internal/transport grpc between nodes
@@ -133,21 +166,17 @@ internal/metrics   prometheus stuff
 test/fault         kill / partition harness
 test/integration   real grpc nodes on localhost
 deploy/            compose + prometheus config
-bench/             load tests
-docs/              design notes
+bench/             load generator, run.sh, plot.py, results/
+docs/              design.md + images
 ```
 
-## todo
+## what's next
 
-- [x] protobuf + grpc
-- [x] leader election
-- [x] log replication
-- [x] kv state machine
-- [x] client api + leader redirect
-- [x] persistence + snapshots
-- [x] fault injection tests
-- [x] docker compose + metrics
-- [ ] benchmarks + writeup
+- membership changes, so nodes can be added or removed without a restart
+- batching AppendEntries per peer, the biggest throughput win left
+- group commit (one fsync for many entries)
+- leader leases for reads without a heartbeat round
+- chunked snapshots
 
 ## regenerating protos
 
