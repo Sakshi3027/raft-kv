@@ -1,0 +1,115 @@
+# raft-kv design notes
+
+why things are built the way they are, what I traded away, and what I'd change next.
+
+![architecture](images/architecture.png)
+
+## goals
+
+- a key-value store that stays correct when nodes crash, restart, or get cut off from each other
+- linearizable reads and writes: every client sees one history, as if there was a single copy of the data
+- raft written from scratch (no hashicorp/raft or etcd/raft) so every rule is something I had to get right myself
+- prove it with tests that try to break it, not just tests that check the happy path
+
+non-goals for now: membership changes, multi-region, transactions across keys, auth.
+
+## the pieces
+
+| package | job |
+| --- | --- |
+| `internal/raft` | elections, pre-vote, replication, commit, ReadIndex, snapshots |
+| `internal/storage` | term, vote, log and snapshot on BadgerDB, synced writes |
+| `internal/kv` | the state machine: applies committed commands to a second BadgerDB, snapshots itself |
+| `internal/transport` | node to node gRPC (RequestVote, AppendEntries, InstallSnapshot) |
+| `internal/server` | client facing gRPC api, leader redirect, metrics per request |
+| `internal/metrics` | prometheus gauges and histograms |
+| `client` | finds the leader, retries, dedups retried writes |
+| `test/fault` | in-process cluster on a fake network that drops, delays and partitions |
+
+raft doesn't know anything about keys. log entries carry opaque bytes, and the kv layer decodes them. that made raft testable on its own and kept the state machine swappable.
+
+## write path
+
+1. the client sends Put to whatever node it knows. a follower answers NOT_LEADER with the leader's address
+2. the leader appends the command to its log and writes it to disk
+3. AppendEntries goes to every follower in parallel. each follower checks its log matches at prevLogIndex/prevLogTerm, writes the entries to disk, then acks
+4. once a majority has an entry from the leader's current term, the leader advances commitIndex
+5. the applier hands committed entries to the state machine in order. the server waits for the entry to be applied, checks the term in that slot is still the one it proposed in, and only then answers OK
+
+that last term check matters. if the leader loses leadership before its entry commits, a different leader's entry can end up at the same index. waiting for "index N applied" alone would wrongly report success.
+
+if a follower's log doesn't match, it replies with the term it has at that index and the first index of that term. the leader skips back a whole term at once instead of one entry per round trip.
+
+## the commit rule (section 5.4.2)
+
+a leader only counts replicas for entries from its own term. an entry from an older term can sit on a majority and still be overwritten by a later leader (figure 8 in the paper). older entries get committed indirectly, when an entry from the current term after them commits.
+
+## read path
+
+reads don't go through the log, but they still can't be served from local state blindly. a leader that was partitioned away still thinks it's the leader and would happily return stale data.
+
+so reads use ReadIndex:
+
+1. note the current commitIndex
+2. send a heartbeat round and wait for a majority to answer in the current term. now we know we were the leader at the moment we noted the index
+3. wait until the state machine has applied up to that index
+4. read
+
+a brand new leader can't do this right away. its commitIndex might be behind what the previous leader acked, because it only learns what's committed once something from its own term commits. that's why every new leader appends an empty entry as soon as it wins. ReadIndex waits for that entry to commit before serving anything.
+
+the trade-off: every read costs one heartbeat round trip. leader leases would remove that but depend on bounded clock drift, which I didn't want to assume.
+
+## persistence order
+
+the rule is: write it down before telling anyone.
+
+- term and vote are saved before replying to RequestVote and before starting an election. otherwise a node can vote, crash, come back and vote again in the same term, which is how you get two leaders
+- log entries are saved before a follower acks AppendEntries and before the leader counts itself toward a majority
+- raft storage uses synced writes. that's the main cost in the write path and the reason throughput isn't higher
+
+if a disk write fails, the node panics on purpose. continuing with state that might not be on disk can break safety, crashing and restarting from what is on disk can't.
+
+## snapshots
+
+every N applied entries (default 1000) the state machine serializes itself (all keys plus the client dedup table) and hands that to raft, which saves it and deletes the log up to that index. the order is: save snapshot, then delete log. a crash in between just leaves extra entries that get skipped on load.
+
+a follower that needs entries that were already compacted gets InstallSnapshot instead. if its log has the entry the snapshot ends at with the same term, it keeps everything after it. otherwise it drops its whole log.
+
+on restart the kv store is wiped and rebuilt from the latest snapshot plus the log after it. keeping the old store and replaying on top of it would mean applying some entries twice, which is wrong for deletes and overwrites. rebuilding is slower to start but always correct. snapshots are sent in one message, chunking is on the list.
+
+## pre-vote
+
+this one I didn't plan, the prometheus graphs found it. I killed the leader's container under load and started it again. `raft_term` jumped from 2 to 18 and leadership changed twice.
+
+the restarted node couldn't hear the leader yet (gRPC was still backing off on the reconnect), so it timed out over and over, starting an election with a higher term every time. once its vote requests got through, the healthy leader saw the higher term and stepped down.
+
+the fix is pre-vote from the raft thesis (section 9.6). before bumping its term, a node asks "would you vote for me?" without changing anyone's state. a node that heard from a leader recently says no. so a node that was cut off can't disrupt a cluster that's working fine. I also capped the gRPC reconnect backoff between peers so a restarted node hears from the leader quickly. `TestRejoinDoesNotDisrupt` covers it and fails without pre-vote.
+
+## exactly once writes
+
+a client that times out doesn't know if its write happened, so it retries. without anything else that write could land twice. every write carries a random client id plus a sequence number, and the state machine keeps the highest sequence applied per client. a duplicate gets skipped. the table is part of the snapshot, so it survives restarts and catch-up.
+
+## failure testing
+
+`test/fault` runs real nodes (raft, kv, gRPC servers, BadgerDB on disk) in one process with a fake network between them. the network can drop messages, delay them, cut links in one direction and partition the cluster. nodes can be killed and restarted from their data dirs. a monitor samples every node and fails the test if two nodes ever led the same term.
+
+the chaos test runs several clients against a few keys while a nemesis kills, restarts, partitions and isolates the leader at random. every operation is recorded with its start time, end time and result, then the whole history is checked for linearizability with [porcupine](https://github.com/anishathalye/porcupine). writes that timed out are recorded as open ended, since they might still take effect later.
+
+to make sure the checker actually catches things, I broke reads on purpose (skipped ReadIndex). it flagged the history. that's also how I found the nemesis was too gentle at first: it only caught the bug reliably once it started isolating the current leader on purpose.
+
+the harness also caught a real shutdown race: the kv store could be closed while the apply loop was still writing a committed entry into it.
+
+## benchmarks
+
+![benchmarks](images/benchmarks.png)
+
+all nodes on one 2 core VM, so treat these as relative, not absolute. 3 nodes beats 5 at every client count, because every write needs 3 acks instead of 2 and every node is fighting for the same two cores. with real machines the gap would be smaller but the direction holds: a bigger cluster buys more fault tolerance with latency. results are in `bench/results/`, rerun with `./bench/run.sh` and `python3 bench/plot.py`.
+
+## what I'd do next
+
+- **membership changes** (joint consensus or single-server changes) so nodes can be added and removed live
+- **batching AppendEntries**: right now every Propose sends its own AppendEntries to every peer. coalescing them per peer is the biggest throughput win left
+- **group commit on disk**: one fsync for many entries
+- **leader leases** for reads without a heartbeat round, if bounded clock drift is acceptable
+- **chunked snapshots** so a big state doesn't go in one gRPC message
+- **follower reads** using ReadIndex forwarded from followers, to spread read load
