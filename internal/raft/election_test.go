@@ -59,6 +59,11 @@ type cluster struct {
 
 func newCluster(t *testing.T, size int) *cluster {
 	t.Helper()
+	return newClusterWith(t, size, nil)
+}
+
+func newClusterWith(t *testing.T, size int, tweak func(*Config)) *cluster {
+	t.Helper()
 	net := &memNet{nodes: map[string]*Node{}, down: map[string]bool{}}
 	ids := make([]string, size)
 	for i := range ids {
@@ -73,13 +78,18 @@ func newCluster(t *testing.T, size int) *cluster {
 				peers = append(peers, p)
 			}
 		}
-		n := NewNode(DefaultConfig(id, peers), &memTransport{net: net, from: id})
+		cfg := DefaultConfig(id, peers)
+		if tweak != nil {
+			tweak(&cfg)
+		}
+		n := NewNode(cfg, &memTransport{net: net, from: id})
 		net.nodes[id] = n
 		c.nodes = append(c.nodes, n)
 	}
 	for _, n := range c.nodes {
 		n.Start()
 	}
+	// registered after the storage cleanups, so it runs before them
 	t.Cleanup(func() {
 		for _, n := range c.nodes {
 			n.Stop()
@@ -233,4 +243,8 @@ func TestRequestVoteRules(t *testing.T) {
 	if !vote(4, "n3", 9, 3) {
 		t.Error("new term, should be able to vote again")
 	}
+}
+
+func voteFor(n *Node, term uint64, cand string) bool {
+	return n.HandleRequestVote(&raftpb.RequestVoteRequest{Term: term, CandidateId: cand}).VoteGranted
 }

@@ -35,6 +35,8 @@ type Config struct {
 	ElectionTimeoutMin time.Duration
 	ElectionTimeoutMax time.Duration
 	HeartbeatInterval  time.Duration
+
+	Storage Storage // nil = nothing survives a restart
 }
 
 func DefaultConfig(id string, peers []string) Config {
@@ -89,7 +91,11 @@ func NewNode(cfg Config, trans Transport) *Node {
 	return n
 }
 
-func (n *Node) Start() {
+// Start loads any saved state and starts the timers
+func (n *Node) Start() error {
+	if err := n.load(); err != nil {
+		return err
+	}
 	n.mu.Lock()
 	n.resetElectionTimer()
 	n.mu.Unlock()
@@ -97,6 +103,7 @@ func (n *Node) Start() {
 	n.wg.Add(2)
 	go n.runElectionTimer()
 	go n.runApplier()
+	return nil
 }
 
 func (n *Node) Stop() {
@@ -142,6 +149,7 @@ func (n *Node) becomeFollower(term uint64) {
 		n.currentTerm = term
 		n.votedFor = ""
 		n.leaderID = ""
+		n.persistState()
 	}
 	n.state = Follower
 }

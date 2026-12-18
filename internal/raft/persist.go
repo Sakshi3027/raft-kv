@@ -1,0 +1,58 @@
+package raft
+
+import (
+	"fmt"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
+
+// Storage is where raft keeps what it must not forget across a crash:
+// term and vote (so it never votes twice in a term) and the log.
+// nil storage = everything in memory, which is what most tests use.
+type Storage interface {
+	SaveState(term uint64, votedFor string) error
+	LoadState() (term uint64, votedFor string, err error)
+	AppendLog(entries []*raftpb.LogEntry) error
+	TruncateLog(from uint64) error
+	CompactLog(upto uint64) error
+	LoadLog() ([]*raftpb.LogEntry, error)
+	SaveSnapshot(index, term uint64, data []byte) error
+	LoadSnapshot() (index, term uint64, data []byte, err error)
+}
+
+// if a write to disk fails we can't keep going without risking breaking
+// raft's guarantees, so crash. the node comes back from what is on disk.
+func must(what string, err error) {
+	if err != nil {
+		panic(fmt.Sprintf("raft: %s: %v", what, err))
+	}
+}
+
+// caller holds n.mu. has to run before we reply to anyone with the new
+// term or vote.
+func (n *Node) persistState() {
+	if n.cfg.Storage != nil {
+		must("save state", n.cfg.Storage.SaveState(n.currentTerm, n.votedFor))
+	}
+}
+
+// load reads whatever an earlier run left on disk
+func (n *Node) load() error {
+	s := n.cfg.Storage
+	if s == nil {
+		return nil
+	}
+	term, vote, err := s.LoadState()
+	if err != nil {
+		return fmt.Errorf("load state: %w", err)
+	}
+	log, err := s.LoadLog()
+	if err != nil {
+		return fmt.Errorf("load log: %w", err)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.currentTerm, n.votedFor = term, vote
+	n.log = log
+	return nil
+}

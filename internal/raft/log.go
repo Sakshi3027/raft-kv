@@ -43,8 +43,15 @@ func (n *Node) truncateFrom(index uint64) {
 		return
 	}
 	n.log = n.log[:index-1]
+	if n.cfg.Storage != nil {
+		must("truncate log", n.cfg.Storage.TruncateLog(index))
+	}
 }
 
+// appendEntries is on disk before it returns, so acking after it is safe
 func (n *Node) appendEntries(entries ...*raftpb.LogEntry) {
+	if n.cfg.Storage != nil {
+		must("append log", n.cfg.Storage.AppendLog(entries))
+	}
 	n.log = append(n.log, entries...)
 }

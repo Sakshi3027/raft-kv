@@ -23,6 +23,7 @@ func (n *Node) HandleRequestVote(req *raftpb.RequestVoteRequest) *raftpb.Request
 	}
 
 	n.votedFor = req.CandidateId
+	n.persistState()
 	// only reset on a granted vote, otherwise a node with a stale log
 	// could keep everyone from timing out (section 5.2)
 	n.resetElectionTimer()

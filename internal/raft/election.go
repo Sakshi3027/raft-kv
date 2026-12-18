@@ -49,6 +49,7 @@ func (n *Node) startElection() {
 	n.currentTerm++
 	n.votedFor = n.cfg.ID
 	n.leaderID = ""
+	n.persistState()
 	n.resetElectionTimer()
 
 	term := n.currentTerm
