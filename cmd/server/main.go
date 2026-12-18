@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -18,7 +19,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -45,6 +48,7 @@ func main() {
 	advertise := flag.String("advertise-client", "", "client address to hand out in leader hints (default: -client-addr)")
 	advertiseRaft := flag.String("advertise-raft", "", "raft address other nodes should dial (default: -raft-addr)")
 	join := flag.Bool("join", false, "start empty and wait to be added with raftctl add-node")
+	shards := flag.Int("shards", 1, "raft groups to split the keyspace over, every node must use the same number")
 	leaseReads := flag.Bool("lease-reads", false, "leader answers reads off its lease, no heartbeat round (assumes clocks don't drift much)")
 	flag.Parse()
 	if *advertise == "" {
@@ -58,7 +62,7 @@ func main() {
 	o := options{
 		id: *id, raftAddr: *raftAddr, clientAddr: *clientAddr, advertise: *advertise,
 		advertiseRaft: *advertiseRaft, peers: *peersFlag, dataDir: *dataDir,
-		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join, leaseReads: *leaseReads,
+		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join, leaseReads: *leaseReads, shards: *shards,
 	}
 	if err := run(log, o); err != nil {
 		log.Error("exiting", "err", err)
@@ -72,6 +76,7 @@ type options struct {
 	snapEvery                                          uint64
 	join                                               bool
 	leaseReads                                         bool
+	shards                                             int
 }
 
 func run(log *slog.Logger, o options) error {
@@ -101,63 +106,92 @@ func run(log *slog.Logger, o options) error {
 		members = append(members, &raftpb.Member{Id: p, RaftAddr: raftAddrs[p], ClientAddr: clientAddrs[p]})
 	}
 
-	raftDir, kvDir := "", ""
-	if dataDir != "" {
-		raftDir, kvDir = filepath.Join(dataDir, "raft"), filepath.Join(dataDir, "kv")
+	if o.shards < 1 {
+		o.shards = 1
 	}
-	raftStore, err := storage.Open(raftDir)
-	if err != nil {
-		return fmt.Errorf("open raft storage: %w", err)
-	}
-	defer raftStore.Close()
-
-	store, err := kv.Open(kvDir)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer store.Close()
-	// the kv store gets rebuilt from the latest snapshot + the log on every
-	// start. keeping it around would mean replaying entries on top of state
-	// that already has them, which isn't safe for deletes.
-	if err := store.Reset(); err != nil {
+	if err := checkShards(dataDir, o.shards); err != nil {
 		return err
 	}
 
 	trans := transport.NewClient(raftAddrs)
 	defer trans.Close()
-	cfg := raft.DefaultConfig(id, peerIDs)
-	cfg.Storage = raftStore
-	cfg.Members = members
-	cfg.Join = o.join
-	cfg.LeaseReads = o.leaseReads
-	var srv *server.Server
-	cfg.OnMembership = func(ms []*raftpb.Member) {
-		trans.SetPeers(ms, id)
-		if srv != nil {
-			srv.SetMembers(ms)
-		}
-	}
-	node := raft.NewNode(cfg, trans)
-	fsm := kv.NewFSM(store)
-	fsm.EnableSnapshots(node, o.snapEvery)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fsmDone := make(chan struct{})
-	defer func() { stop(); <-fsmDone }() // runs before store.Close
-	go func() {
-		defer close(fsmDone)
-		if err := fsm.Run(ctx, node.ApplyCh()); err != nil {
-			log.Error("state machine stopped", "err", err)
-			stop()
+
+	// one raft group per shard. they share the process, the grpc servers and
+	// the connections to peers, everything else (log, storage, state machine,
+	// leader) is their own.
+	var groups []server.Group
+	var srv *server.Server
+	var fsmWG sync.WaitGroup
+	var started []*raft.Node
+	var closers []func() error
+	// shutdown order matters: raft stops, state machines finish applying,
+	// and only then do the stores close under them
+	defer func() {
+		for _, n := range started {
+			n.Stop()
+		}
+		stop()
+		fsmWG.Wait()
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
 		}
 	}()
+	for g := 0; g < o.shards; g++ {
+		raftDir, kvDir := groupDirs(dataDir, g, o.shards)
+		raftStore, err := storage.Open(raftDir)
+		if err != nil {
+			return fmt.Errorf("open raft storage: %w", err)
+		}
+		closers = append(closers, raftStore.Close)
+		store, err := kv.Open(kvDir)
+		if err != nil {
+			return fmt.Errorf("open store: %w", err)
+		}
+		closers = append(closers, store.Close)
+		// the kv store gets rebuilt from the latest snapshot + the log on every
+		// start. keeping it around would mean replaying entries on top of state
+		// that already has them, which isn't safe for deletes.
+		if err := store.Reset(); err != nil {
+			return err
+		}
+
+		cfg := raft.DefaultConfig(id, peerIDs)
+		cfg.Group = uint32(g)
+		cfg.Storage = raftStore
+		cfg.Members = members
+		cfg.Join = o.join
+		cfg.LeaseReads = o.leaseReads
+		cfg.OnMembership = func(ms []*raftpb.Member) {
+			trans.SetGroupPeers(uint32(g), ms, id)
+			if srv != nil {
+				srv.SetMembers(ms)
+			}
+		}
+		node := raft.NewNode(cfg, trans)
+		fsm := kv.NewFSM(store)
+		fsm.EnableSnapshots(node, o.snapEvery)
+		fsmWG.Add(1)
+		go func() {
+			defer fsmWG.Done()
+			if err := fsm.Run(ctx, node.ApplyCh()); err != nil {
+				log.Error("state machine stopped", "group", g, "err", err)
+				stop()
+			}
+		}()
+		groups = append(groups, server.Group{Node: node, FSM: fsm})
+	}
 
 	raftSrv := grpc.NewServer()
-	transport.RegisterRaft(raftSrv, node)
+	nodes := make([]*raft.Node, len(groups))
+	for i, g := range groups {
+		nodes[i] = g.Node
+	}
+	transport.RegisterRaft(raftSrv, nodes...)
 	kvSrv := grpc.NewServer()
 	m := metrics.New(id)
-	srv = server.New(node, fsm, clientAddrs).WithMetrics(m)
+	srv = server.NewSharded(groups, clientAddrs).WithMetrics(m)
 	kvpb.RegisterKVServer(kvSrv, srv)
 
 	for addr, srv := range map[string]*grpc.Server{raftAddr: raftSrv, clientAddr: kvSrv} {
@@ -168,16 +202,25 @@ func run(log *slog.Logger, o options) error {
 		go srv.Serve(lis)
 	}
 
-	if err := node.Start(); err != nil {
-		return err
+	for g, node := range nodes {
+		if err := node.Start(); err != nil {
+			return err
+		}
+		started = append(started, node)
+		glog := log
+		if len(nodes) > 1 {
+			glog = log.With("group", g)
+		}
+		st := node.Status()
+		glog.Info("started", "raft", raftAddr, "client", clientAddr, "peers", peerIDs,
+			"term", st.Term, "last_index", st.LastIndex, "snapshot", st.SnapIndex)
+		go logChanges(ctx, glog, node)
+		if o.metricsAddr != "" {
+			go m.WatchGroup(ctx, g, node, 250*time.Millisecond)
+		}
 	}
-	st := node.Status()
-	log.Info("started", "raft", raftAddr, "client", clientAddr, "peers", peerIDs,
-		"term", st.Term, "last_index", st.LastIndex, "snapshot", st.SnapIndex)
-	go logChanges(ctx, log, node)
 
 	if metricsAddr := o.metricsAddr; metricsAddr != "" {
-		go m.Watch(ctx, node, 250*time.Millisecond)
 		msrv := &http.Server{Addr: metricsAddr, Handler: m.Handler()}
 		go func() {
 			if err := msrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -201,7 +244,45 @@ func run(log *slog.Logger, o options) error {
 		kvSrv.Stop()
 		raftSrv.Stop()
 	}
-	node.Stop()
+	return nil // deferred: nodes stop, state machines finish, stores close
+}
+
+// groupDirs keeps the old layout for a single group, so existing data dirs
+// still work, and gives each group its own subdir otherwise
+func groupDirs(dataDir string, g, shards int) (raftDir, kvDir string) {
+	if dataDir == "" {
+		return "", ""
+	}
+	if shards == 1 {
+		return filepath.Join(dataDir, "raft"), filepath.Join(dataDir, "kv")
+	}
+	dir := filepath.Join(dataDir, fmt.Sprintf("group-%d", g))
+	return filepath.Join(dir, "raft"), filepath.Join(dir, "kv")
+}
+
+// checkShards remembers the shard count in the data dir. restarting with a
+// different count would send keys to groups that never had them.
+func checkShards(dataDir string, shards int) error {
+	if dataDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dataDir, "shards")
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(dataDir, "raft")); err == nil && shards != 1 {
+			return fmt.Errorf("%s has data from a single group cluster, can't start it with -shards %d", dataDir, shards)
+		}
+		return os.WriteFile(path, []byte(strconv.Itoa(shards)+"\n"), 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	if have, _ := strconv.Atoi(strings.TrimSpace(string(b))); have != shards {
+		return fmt.Errorf("%s was created with -shards %d, can't start it with -shards %d (resharding isn't supported)", dataDir, have, shards)
+	}
 	return nil
 }
 

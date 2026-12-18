@@ -28,3 +28,16 @@ func TestLocalhostAdvertiseWithRemotePeers(t *testing.T) {
 		t.Fatalf("want an -advertise-raft error, got %v", err)
 	}
 }
+
+func TestShardCountIsSticky(t *testing.T) {
+	dir := t.TempDir()
+	if err := checkShards(dir, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkShards(dir, 4); err != nil {
+		t.Fatalf("same count again: %v", err)
+	}
+	if err := checkShards(dir, 8); err == nil {
+		t.Fatal("restarting with a different shard count should fail")
+	}
+}
