@@ -45,6 +45,7 @@ func main() {
 	advertise := flag.String("advertise-client", "", "client address to hand out in leader hints (default: -client-addr)")
 	advertiseRaft := flag.String("advertise-raft", "", "raft address other nodes should dial (default: -raft-addr)")
 	join := flag.Bool("join", false, "start empty and wait to be added with raftctl add-node")
+	leaseReads := flag.Bool("lease-reads", false, "leader answers reads off its lease, no heartbeat round (assumes clocks don't drift much)")
 	flag.Parse()
 	if *advertise == "" {
 		*advertise = advertiseAddr(*clientAddr)
@@ -57,7 +58,7 @@ func main() {
 	o := options{
 		id: *id, raftAddr: *raftAddr, clientAddr: *clientAddr, advertise: *advertise,
 		advertiseRaft: *advertiseRaft, peers: *peersFlag, dataDir: *dataDir,
-		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join,
+		snapEvery: *snapEvery, metricsAddr: *metricsAddr, join: *join, leaseReads: *leaseReads,
 	}
 	if err := run(log, o); err != nil {
 		log.Error("exiting", "err", err)
@@ -70,6 +71,7 @@ type options struct {
 	peers, dataDir, metricsAddr                        string
 	snapEvery                                          uint64
 	join                                               bool
+	leaseReads                                         bool
 }
 
 func run(log *slog.Logger, o options) error {
@@ -117,6 +119,7 @@ func run(log *slog.Logger, o options) error {
 	cfg.Storage = raftStore
 	cfg.Members = members
 	cfg.Join = o.join
+	cfg.LeaseReads = o.leaseReads
 	var srv *server.Server
 	cfg.OnMembership = func(ms []*raftpb.Member) {
 		trans.SetPeers(ms, id)

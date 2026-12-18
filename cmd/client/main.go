@@ -24,6 +24,7 @@ func main() {
 	addrs := flag.String("addrs", "localhost:8001,localhost:8002,localhost:8003", "client api addresses")
 	timeout := flag.Duration("timeout", 5*time.Second, "give up after this long")
 	verbose := flag.Bool("v", false, "print which node answered")
+	follower := flag.Bool("follower", false, "let any node answer gets, not just the leader")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: raftctl [flags] put <key> <value> | get <key> | delete <key>")
 		fmt.Fprintln(os.Stderr, "       raftctl [flags] members | add-node <id> <raft addr> <client addr> | remove-node <id>")
@@ -40,6 +41,7 @@ func main() {
 	}
 
 	c := client.New(strings.Split(*addrs, ","))
+	c.FollowerReads = *follower
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
