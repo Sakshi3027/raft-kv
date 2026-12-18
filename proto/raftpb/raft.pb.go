@@ -698,6 +698,94 @@ func (x *InstallSnapshotResponse) GetTerm() uint64 {
 	return 0
 }
 
+type ReadIndexRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadIndexRequest) Reset() {
+	*x = ReadIndexRequest{}
+	mi := &file_raft_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadIndexRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadIndexRequest) ProtoMessage() {}
+
+func (x *ReadIndexRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_raft_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadIndexRequest.ProtoReflect.Descriptor instead.
+func (*ReadIndexRequest) Descriptor() ([]byte, []int) {
+	return file_raft_proto_rawDescGZIP(), []int{10}
+}
+
+type ReadIndexResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"` // false = not the leader (anymore)
+	Index         uint64                 `protobuf:"varint,2,opt,name=index,proto3" json:"index,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadIndexResponse) Reset() {
+	*x = ReadIndexResponse{}
+	mi := &file_raft_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadIndexResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadIndexResponse) ProtoMessage() {}
+
+func (x *ReadIndexResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_raft_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadIndexResponse.ProtoReflect.Descriptor instead.
+func (*ReadIndexResponse) Descriptor() ([]byte, []int) {
+	return file_raft_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ReadIndexResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *ReadIndexResponse) GetIndex() uint64 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
 var File_raft_proto protoreflect.FileDescriptor
 
 const file_raft_proto_rawDesc = "" +
@@ -750,16 +838,21 @@ const file_raft_proto_rawDesc = "" +
 	"\x12last_included_term\x18\x04 \x01(\x04R\x10lastIncludedTerm\x12\x12\n" +
 	"\x04data\x18\x05 \x01(\fR\x04data\"-\n" +
 	"\x17InstallSnapshotResponse\x12\x12\n" +
-	"\x04term\x18\x01 \x01(\x04R\x04term*#\n" +
+	"\x04term\x18\x01 \x01(\x04R\x04term\"\x12\n" +
+	"\x10ReadIndexRequest\"9\n" +
+	"\x11ReadIndexResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
+	"\x05index\x18\x02 \x01(\x04R\x05index*#\n" +
 	"\tEntryType\x12\n" +
 	"\n" +
 	"\x06NORMAL\x10\x00\x12\n" +
 	"\n" +
-	"\x06CONFIG\x10\x012\xe4\x01\n" +
+	"\x06CONFIG\x10\x012\xa2\x02\n" +
 	"\x04Raft\x12B\n" +
 	"\vRequestVote\x12\x18.raft.RequestVoteRequest\x1a\x19.raft.RequestVoteResponse\x12H\n" +
 	"\rAppendEntries\x12\x1a.raft.AppendEntriesRequest\x1a\x1b.raft.AppendEntriesResponse\x12N\n" +
-	"\x0fInstallSnapshot\x12\x1c.raft.InstallSnapshotRequest\x1a\x1d.raft.InstallSnapshotResponseB,Z*github.com/Sakshi3027/raft-kv/proto/raftpbb\x06proto3"
+	"\x0fInstallSnapshot\x12\x1c.raft.InstallSnapshotRequest\x1a\x1d.raft.InstallSnapshotResponse\x12<\n" +
+	"\tReadIndex\x12\x16.raft.ReadIndexRequest\x1a\x17.raft.ReadIndexResponseB,Z*github.com/Sakshi3027/raft-kv/proto/raftpbb\x06proto3"
 
 var (
 	file_raft_proto_rawDescOnce sync.Once
@@ -774,7 +867,7 @@ func file_raft_proto_rawDescGZIP() []byte {
 }
 
 var file_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_raft_proto_goTypes = []any{
 	(EntryType)(0),                  // 0: raft.EntryType
 	(*LogEntry)(nil),                // 1: raft.LogEntry
@@ -787,6 +880,8 @@ var file_raft_proto_goTypes = []any{
 	(*AppendEntriesResponse)(nil),   // 8: raft.AppendEntriesResponse
 	(*InstallSnapshotRequest)(nil),  // 9: raft.InstallSnapshotRequest
 	(*InstallSnapshotResponse)(nil), // 10: raft.InstallSnapshotResponse
+	(*ReadIndexRequest)(nil),        // 11: raft.ReadIndexRequest
+	(*ReadIndexResponse)(nil),       // 12: raft.ReadIndexResponse
 }
 var file_raft_proto_depIdxs = []int32{
 	0,  // 0: raft.LogEntry.type:type_name -> raft.EntryType
@@ -796,11 +891,13 @@ var file_raft_proto_depIdxs = []int32{
 	5,  // 4: raft.Raft.RequestVote:input_type -> raft.RequestVoteRequest
 	7,  // 5: raft.Raft.AppendEntries:input_type -> raft.AppendEntriesRequest
 	9,  // 6: raft.Raft.InstallSnapshot:input_type -> raft.InstallSnapshotRequest
-	6,  // 7: raft.Raft.RequestVote:output_type -> raft.RequestVoteResponse
-	8,  // 8: raft.Raft.AppendEntries:output_type -> raft.AppendEntriesResponse
-	10, // 9: raft.Raft.InstallSnapshot:output_type -> raft.InstallSnapshotResponse
-	7,  // [7:10] is the sub-list for method output_type
-	4,  // [4:7] is the sub-list for method input_type
+	11, // 7: raft.Raft.ReadIndex:input_type -> raft.ReadIndexRequest
+	6,  // 8: raft.Raft.RequestVote:output_type -> raft.RequestVoteResponse
+	8,  // 9: raft.Raft.AppendEntries:output_type -> raft.AppendEntriesResponse
+	10, // 10: raft.Raft.InstallSnapshot:output_type -> raft.InstallSnapshotResponse
+	12, // 11: raft.Raft.ReadIndex:output_type -> raft.ReadIndexResponse
+	8,  // [8:12] is the sub-list for method output_type
+	4,  // [4:8] is the sub-list for method input_type
 	4,  // [4:4] is the sub-list for extension type_name
 	4,  // [4:4] is the sub-list for extension extendee
 	0,  // [0:4] is the sub-list for field type_name
@@ -817,7 +914,7 @@ func file_raft_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raft_proto_rawDesc), len(file_raft_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -134,3 +134,9 @@ func (t transport) AppendEntries(ctx context.Context, to string, req *raftpb.App
 func (t transport) InstallSnapshot(ctx context.Context, to string, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
 	return send(ctx, t, to, req, (*raft.Node).HandleInstallSnapshot)
 }
+
+func (t transport) ReadIndex(ctx context.Context, to string, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	return send(ctx, t, to, req, func(n *raft.Node, r *raftpb.ReadIndexRequest) *raftpb.ReadIndexResponse {
+		return n.HandleReadIndex(ctx, r)
+	})
+}

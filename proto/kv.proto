@@ -25,6 +25,10 @@ enum Status {
 
 message GetRequest {
   string key = 1;
+  // let a follower answer: it gets a read index from the leader, waits
+  // until it has applied that far, then reads its own copy. still
+  // linearizable, just spreads the reads out.
+  bool allow_follower = 2;
 }
 
 message GetResponse {

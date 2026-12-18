@@ -140,4 +140,8 @@ func (t *Transport) InstallSnapshot(ctx context.Context, peer string, req *raftp
 	return call(ctx, t, peer, req, t.Inner.InstallSnapshot)
 }
 
+func (t *Transport) ReadIndex(ctx context.Context, peer string, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	return call(ctx, t, peer, req, t.Inner.ReadIndex)
+}
+
 var _ raft.Transport = (*Transport)(nil)

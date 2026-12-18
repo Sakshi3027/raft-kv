@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
 )
 
 var ErrNotLeader = errors.New("not the leader")
@@ -67,4 +69,38 @@ func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
 		return 0, ErrNotLeader
 	}
 	return readIndex, nil
+}
+
+var ErrNoLeader = errors.New("no known leader")
+
+// HandleReadIndex runs ReadIndex for a follower that asked
+func (n *Node) HandleReadIndex(ctx context.Context, _ *raftpb.ReadIndexRequest) *raftpb.ReadIndexResponse {
+	idx, err := n.ReadIndex(ctx)
+	if err != nil {
+		return &raftpb.ReadIndexResponse{}
+	}
+	return &raftpb.ReadIndexResponse{Ok: true, Index: idx}
+}
+
+// FollowerReadIndex works on any node. the leader runs ReadIndex itself, a
+// follower asks the leader for one. once the local state machine has applied
+// up to the returned index, a local read is linearizable.
+func (n *Node) FollowerReadIndex(ctx context.Context) (uint64, error) {
+	n.mu.Lock()
+	leader, isLeader := n.leaderID, n.state == Leader
+	n.mu.Unlock()
+	if isLeader {
+		return n.ReadIndex(ctx)
+	}
+	if leader == "" {
+		return 0, ErrNoLeader
+	}
+	resp, err := n.trans.ReadIndex(ctx, leader, &raftpb.ReadIndexRequest{})
+	if err != nil {
+		return 0, err
+	}
+	if !resp.Ok {
+		return 0, ErrNoLeader
+	}
+	return resp.Index, nil
 }

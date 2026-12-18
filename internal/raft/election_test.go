@@ -59,6 +59,14 @@ func (t *memTransport) InstallSnapshot(_ context.Context, peer string, req *raft
 	return n.HandleInstallSnapshot(req), nil
 }
 
+func (t *memTransport) ReadIndex(ctx context.Context, peer string, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	n, err := t.net.target(t.from, peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleReadIndex(ctx, req), nil
+}
+
 type cluster struct {
 	t     *testing.T
 	net   *memNet

@@ -117,8 +117,12 @@ func (Command_Op) EnumDescriptor() ([]byte, []int) {
 }
 
 type GetRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// let a follower answer: it gets a read index from the leader, waits
+	// until it has applied that far, then reads its own copy. still
+	// linearizable, just spreads the reads out.
+	AllowFollower bool `protobuf:"varint,2,opt,name=allow_follower,json=allowFollower,proto3" json:"allow_follower,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -158,6 +162,13 @@ func (x *GetRequest) GetKey() string {
 		return x.Key
 	}
 	return ""
+}
+
+func (x *GetRequest) GetAllowFollower() bool {
+	if x != nil {
+		return x.AllowFollower
+	}
+	return false
 }
 
 type GetResponse struct {
@@ -908,10 +919,11 @@ var File_kv_proto protoreflect.FileDescriptor
 
 const file_kv_proto_rawDesc = "" +
 	"\n" +
-	"\bkv.proto\x12\x02kv\"\x1e\n" +
+	"\bkv.proto\x12\x02kv\"E\n" +
 	"\n" +
 	"GetRequest\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\"~\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12%\n" +
+	"\x0eallow_follower\x18\x02 \x01(\bR\rallowFollower\"~\n" +
 	"\vGetResponse\x12\"\n" +
 	"\x06status\x18\x01 \x01(\x0e2\n" +
 	".kv.StatusR\x06status\x12\x1f\n" +

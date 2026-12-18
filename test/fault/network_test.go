@@ -23,6 +23,11 @@ func (e *echo) InstallSnapshot(context.Context, string, *raftpb.InstallSnapshotR
 	return &raftpb.InstallSnapshotResponse{}, nil
 }
 
+func (e *echo) ReadIndex(context.Context, string, *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	e.calls++
+	return &raftpb.ReadIndexResponse{Ok: true}, nil
+}
+
 func TestNetworkRules(t *testing.T) {
 	net := NewNetwork()
 	inner := &echo{}

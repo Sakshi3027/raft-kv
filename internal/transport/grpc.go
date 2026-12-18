@@ -106,6 +106,14 @@ func (c *Client) InstallSnapshot(ctx context.Context, peer string, req *raftpb.I
 	return cl.InstallSnapshot(ctx, req)
 }
 
+func (c *Client) ReadIndex(ctx context.Context, peer string, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	cl, err := c.client(peer)
+	if err != nil {
+		return nil, err
+	}
+	return cl.ReadIndex(ctx, req)
+}
+
 func (c *Client) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -136,6 +144,10 @@ func (s *Server) AppendEntries(_ context.Context, req *raftpb.AppendEntriesReque
 
 func (s *Server) InstallSnapshot(_ context.Context, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
 	return s.node.HandleInstallSnapshot(req), nil
+}
+
+func (s *Server) ReadIndex(ctx context.Context, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	return s.node.HandleReadIndex(ctx, req), nil
 }
 
 var _ raft.Transport = (*Client)(nil)

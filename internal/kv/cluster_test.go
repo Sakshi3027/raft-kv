@@ -62,6 +62,14 @@ func (t tr) InstallSnapshot(_ context.Context, peer string, req *raftpb.InstallS
 	return n.HandleInstallSnapshot(req), nil
 }
 
+func (t tr) ReadIndex(ctx context.Context, peer string, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
+	n, err := t.get(peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleReadIndex(ctx, req), nil
+}
+
 type replica struct {
 	node *raft.Node
 	fsm  *FSM
