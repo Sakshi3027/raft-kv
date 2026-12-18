@@ -58,6 +58,9 @@ func (f *FSM) restore(index uint64, data []byte) error {
 		return err
 	}
 	for _, p := range snap.Pairs {
+		if ValidKey(p.Key) != nil {
+			continue // same rule as apply, see fsm.go
+		}
 		if err := f.store.Put(p.Key, p.Value); err != nil {
 			return err
 		}

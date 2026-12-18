@@ -64,7 +64,12 @@ func (f *FSM) apply(m raft.ApplyMsg) error {
 		if err != nil {
 			return err
 		}
-		if !f.isDuplicate(cmd) {
+		// a key the store can't hold must never get this far (the server
+		// checks), but if one is in the log anyway, failing here would stop
+		// every node on the same entry after every restart. every node skips
+		// it the same way instead, so the replicas still agree.
+		skip := ValidKey(cmd.Key) != nil
+		if !f.isDuplicate(cmd) && !skip {
 			switch cmd.Op {
 			case kvpb.Command_PUT:
 				err = f.store.Put(cmd.Key, cmd.Value)
