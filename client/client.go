@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	mrand "math/rand/v2"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/Sakshi3027/raft-kv/internal/shard"
 	"github.com/Sakshi3027/raft-kv/proto/kvpb"
 )
 
@@ -32,10 +34,12 @@ type Client struct {
 	// spreads read load instead of putting it all on the leader.
 	FollowerReads bool
 
-	mu     sync.Mutex
-	leader string
-	seq    uint64
-	conns  map[string]*grpc.ClientConn
+	mu         sync.Mutex
+	leaders    map[int]string // raft group -> last address that answered as its leader
+	lastLeader string
+	shards     int // groups in the cluster, 0 until we've asked
+	seq        uint64
+	conns      map[string]*grpc.ClientConn
 }
 
 func New(addrs []string) *Client {
@@ -46,6 +50,7 @@ func New(addrs []string) *Client {
 		id:             hex.EncodeToString(b),
 		AttemptTimeout: time.Second,
 		conns:          map[string]*grpc.ClientConn{},
+		leaders:        map[int]string{},
 	}
 }
 
@@ -72,20 +77,65 @@ func (c *Client) kv(addr string) (kvpb.KVClient, error) {
 	return kvpb.NewKVClient(conn), nil
 }
 
-// candidates: last known leader first, then everyone else
-func (c *Client) candidates() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := []string{}
-	if c.leader != "" {
-		out = append(out, c.leader)
-	}
-	for _, a := range c.addrs {
-		if a != c.leader {
-			out = append(out, a)
+// candidates: group's last known leader first, then everyone else
+func (c *Client) candidates(group int) func() []string {
+	return func() []string {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		leader := c.leaders[group]
+		out := []string{}
+		if leader != "" {
+			out = append(out, leader)
 		}
+		for _, a := range c.addrs {
+			if a != leader {
+				out = append(out, a)
+			}
+		}
+		return out
 	}
-	return out
+}
+
+// groupOf finds the raft group that owns key. the first call asks the
+// cluster how many groups it runs.
+func (c *Client) groupOf(ctx context.Context, key string) int {
+	c.mu.Lock()
+	n := c.shards
+	c.mu.Unlock()
+	if n == 0 {
+		n, _ = c.Shards(ctx)
+	}
+	return shard.For(key, n)
+}
+
+// Shards is how many raft groups the cluster splits keys over
+func (c *Client) Shards(ctx context.Context) (int, error) {
+	c.mu.Lock()
+	n := c.shards
+	c.mu.Unlock()
+	if n > 0 {
+		return n, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*c.AttemptTimeout)
+	defer cancel()
+	var got uint32
+	_, err := c.membership(ctx, 0, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+		r, err := cl.Members(ctx, &kvpb.MembersRequest{})
+		if r != nil {
+			got = r.Shards
+		}
+		return r, err
+	})
+	if err != nil {
+		return 1, err // not cached, we'll ask again next time
+	}
+	if got == 0 {
+		got = 1 // older server
+	}
+	c.mu.Lock()
+	c.shards = int(got)
+	c.mu.Unlock()
+	return int(got), nil
 }
 
 func (c *Client) nextSeq() uint64 {
@@ -95,9 +145,9 @@ func (c *Client) nextSeq() uint64 {
 	return c.seq
 }
 
-// do keeps trying until a node answers OK or ctx runs out
-func (c *Client) do(ctx context.Context, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
-	return c.doOn(ctx, c.candidates, true, call)
+// do keeps trying until group's leader answers OK or ctx runs out
+func (c *Client) do(ctx context.Context, group int, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
+	return c.doOn(ctx, c.candidates(group), group, call)
 }
 
 // anyNode is every address in random order, for follower reads
@@ -107,8 +157,9 @@ func (c *Client) anyNode() []string {
 	return out
 }
 
-// learnLeader=false for follower reads, where an OK doesn't mean leader
-func (c *Client) doOn(ctx context.Context, order func() []string, learnLeader bool, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
+// group is whose leader an OK teaches us about, -1 for follower reads where
+// an OK doesn't mean leader
+func (c *Client) doOn(ctx context.Context, order func() []string, group int, call func(context.Context, kvpb.KVClient) (kvpb.Status, string, error)) error {
 	backoff := 20 * time.Millisecond
 	for {
 		for _, addr := range order() {
@@ -125,9 +176,10 @@ func (c *Client) doOn(ctx context.Context, order func() []string, learnLeader bo
 				}
 				switch st {
 				case kvpb.Status_OK:
-					if learnLeader {
+					if group >= 0 {
 						c.mu.Lock()
-						c.leader = addr
+						c.leaders[group] = addr
+						c.lastLeader = addr
 						c.mu.Unlock()
 					}
 					return nil
@@ -154,7 +206,7 @@ func (c *Client) doOn(ctx context.Context, order func() []string, learnLeader bo
 
 func (c *Client) Put(ctx context.Context, key string, value []byte) error {
 	req := &kvpb.PutRequest{Key: key, Value: value, ClientId: c.id, Seq: c.nextSeq()}
-	return c.do(ctx, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+	return c.do(ctx, c.groupOf(ctx, key), func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
 		r, err := cl.Put(ctx, req)
 		if err != nil {
 			return 0, "", err
@@ -165,7 +217,7 @@ func (c *Client) Put(ctx context.Context, key string, value []byte) error {
 
 func (c *Client) Delete(ctx context.Context, key string) error {
 	req := &kvpb.DeleteRequest{Key: key, ClientId: c.id, Seq: c.nextSeq()}
-	return c.do(ctx, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+	return c.do(ctx, c.groupOf(ctx, key), func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
 		r, err := cl.Delete(ctx, req)
 		if err != nil {
 			return 0, "", err
@@ -175,11 +227,12 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 }
 
 func (c *Client) Get(ctx context.Context, key string) (value []byte, found bool, err error) {
-	order := c.candidates
+	group := c.groupOf(ctx, key)
+	order := c.candidates(group)
 	if c.FollowerReads {
-		order = c.anyNode
+		order, group = c.anyNode, -1
 	}
-	err = c.doOn(ctx, order, !c.FollowerReads, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+	err = c.doOn(ctx, order, group, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
 		r, err := cl.Get(ctx, &kvpb.GetRequest{Key: key, AllowFollower: c.FollowerReads})
 		if err != nil {
 			return 0, "", err
@@ -190,31 +243,69 @@ func (c *Client) Get(ctx context.Context, key string) (value []byte, found bool,
 	return value, found, err
 }
 
-// Leader is the last address that answered as leader, for display
+// Leader is the last address that answered as a leader, for display
 func (c *Client) Leader() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.leader
+	return c.lastLeader
 }
 
-// AddNode adds a node to the cluster (start it with -join first)
+// AddNode adds a node to every raft group (start it with -join first).
+// groups change one after another, adding a node that's already in a
+// group is a no-op, so running it again after a failure is safe.
 func (c *Client) AddNode(ctx context.Context, n *kvpb.NodeInfo) ([]*kvpb.NodeInfo, error) {
-	return c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
-		return cl.AddNode(ctx, &kvpb.AddNodeRequest{Node: n})
+	return c.eachGroup(ctx, func(g int) ([]*kvpb.NodeInfo, error) {
+		return c.membership(ctx, g, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+			return cl.AddNode(ctx, &kvpb.AddNodeRequest{Node: n, Group: uint32(g)})
+		})
 	})
 }
 
+// RemoveNode removes a node from every raft group
 func (c *Client) RemoveNode(ctx context.Context, id string) ([]*kvpb.NodeInfo, error) {
-	return c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
-		return cl.RemoveNode(ctx, &kvpb.RemoveNodeRequest{Id: id})
+	return c.eachGroup(ctx, func(g int) ([]*kvpb.NodeInfo, error) {
+		nodes, err := c.membership(ctx, g, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+			return cl.RemoveNode(ctx, &kvpb.RemoveNodeRequest{Id: id, Group: uint32(g)})
+		})
+		if g > 0 && err != nil && err.Error() == "no such member" {
+			err = nil // already gone from this group, from an earlier attempt
+		}
+		return nodes, err
 	})
 }
 
-// Members asks any node, it doesn't have to be the leader
+func (c *Client) eachGroup(ctx context.Context, f func(g int) ([]*kvpb.NodeInfo, error)) ([]*kvpb.NodeInfo, error) {
+	n, err := c.Shards(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var first []*kvpb.NodeInfo
+	for g := 0; g < n; g++ {
+		nodes, err := f(g)
+		if err != nil {
+			if n > 1 {
+				return nil, fmt.Errorf("group %d: %w", g, err)
+			}
+			return nil, err
+		}
+		if g == 0 {
+			first = nodes
+		}
+	}
+	return first, nil
+}
+
+// Members asks any node, it doesn't have to be the leader. the leader
+// returned is group 0's.
 func (c *Client) Members(ctx context.Context) ([]*kvpb.NodeInfo, string, error) {
+	return c.MembersOf(ctx, 0)
+}
+
+// MembersOf is Members for one raft group
+func (c *Client) MembersOf(ctx context.Context, group int) ([]*kvpb.NodeInfo, string, error) {
 	var leader string
-	nodes, err := c.membership(ctx, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
-		r, err := cl.Members(ctx, &kvpb.MembersRequest{})
+	nodes, err := c.membership(ctx, group, func(ctx context.Context, cl kvpb.KVClient) (*kvpb.MembershipResponse, error) {
+		r, err := cl.Members(ctx, &kvpb.MembersRequest{Group: uint32(group)})
 		if r != nil {
 			leader = r.Leader
 		}
@@ -223,10 +314,10 @@ func (c *Client) Members(ctx context.Context) ([]*kvpb.NodeInfo, string, error) 
 	return nodes, leader, err
 }
 
-func (c *Client) membership(ctx context.Context, call func(context.Context, kvpb.KVClient) (*kvpb.MembershipResponse, error)) ([]*kvpb.NodeInfo, error) {
+func (c *Client) membership(ctx context.Context, group int, call func(context.Context, kvpb.KVClient) (*kvpb.MembershipResponse, error)) ([]*kvpb.NodeInfo, error) {
 	var nodes []*kvpb.NodeInfo
 	var changeErr error
-	err := c.do(ctx, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
+	err := c.do(ctx, group, func(ctx context.Context, cl kvpb.KVClient) (kvpb.Status, string, error) {
 		r, err := call(ctx, cl)
 		if err != nil {
 			return 0, "", err
@@ -234,6 +325,11 @@ func (c *Client) membership(ctx context.Context, call func(context.Context, kvpb
 		nodes = r.Nodes
 		if r.Error != "" {
 			changeErr = errors.New(r.Error)
+		}
+		if r.Shards > 0 {
+			c.mu.Lock()
+			c.shards = int(r.Shards)
+			c.mu.Unlock()
 		}
 		return r.Status, r.LeaderHint, nil
 	})
