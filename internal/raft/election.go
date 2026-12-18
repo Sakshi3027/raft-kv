@@ -39,7 +39,9 @@ func (n *Node) runElectionTimer() {
 		}
 
 		n.mu.Lock()
-		if time.Now().After(n.electionDeadline) {
+		if time.Now().After(n.electionDeadline) && !n.isMember(n.cfg.ID) {
+			n.resetElectionTimer() // removed, or joining and not added yet
+		} else if time.Now().After(n.electionDeadline) {
 			switch n.state {
 			case Follower:
 				n.startPreVote()
@@ -75,7 +77,7 @@ func (n *Node) startElection() {
 		return
 	}
 
-	for _, peer := range n.cfg.Peers {
+	for _, peer := range n.peers() {
 		go func(peer string) {
 			ctx, cancel := context.WithTimeout(context.Background(), n.cfg.ElectionTimeoutMin)
 			defer cancel()
@@ -110,9 +112,9 @@ func (n *Node) becomeLeader() {
 	n.leaderID = n.cfg.ID
 
 	// start optimistic, back up on rejections
-	n.nextIndex = make(map[string]uint64, len(n.cfg.Peers))
-	n.matchIndex = make(map[string]uint64, len(n.cfg.Peers))
-	for _, p := range n.cfg.Peers {
+	n.nextIndex = make(map[string]uint64, len(n.peers()))
+	n.matchIndex = make(map[string]uint64, len(n.peers()))
+	for _, p := range n.peers() {
 		n.nextIndex[p] = n.lastIndex() + 1
 	}
 
@@ -123,8 +125,8 @@ func (n *Node) becomeLeader() {
 	if n.stopped {
 		return
 	}
-	n.kicks = make(map[string]chan struct{}, len(n.cfg.Peers))
-	for _, p := range n.cfg.Peers {
+	n.kicks = make(map[string]chan struct{}, len(n.peers()))
+	for _, p := range n.peers() {
 		kick := make(chan struct{}, 1)
 		n.kicks[p] = kick
 		n.wg.Add(1)

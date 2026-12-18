@@ -33,7 +33,7 @@ func (n *Node) startPreVote() {
 	round := n.preVoteRound
 	votes := 1
 
-	for _, peer := range n.cfg.Peers {
+	for _, peer := range n.peers() {
 		go func(peer string) {
 			ctx, cancel := context.WithTimeout(context.Background(), n.cfg.ElectionTimeoutMin)
 			defer cancel()

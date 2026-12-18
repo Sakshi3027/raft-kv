@@ -15,8 +15,12 @@ func (n *Node) runReplicator(peer string, term uint64, kick <-chan struct{}) {
 	for {
 		n.mu.Lock()
 		stillLeader := n.state == Leader && n.currentTerm == term
+		member := n.isMember(peer)
+		if stillLeader && !member {
+			delete(n.kicks, peer) // removed from the cluster
+		}
 		n.mu.Unlock()
-		if !stillLeader {
+		if !stillLeader || !member {
 			return
 		}
 

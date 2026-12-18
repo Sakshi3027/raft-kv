@@ -36,12 +36,12 @@ func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
 	n.mu.Unlock()
 
 	// a partitioned old leader would still think it's leader, so ask around
-	acks := make(chan bool, len(n.cfg.Peers))
-	for _, peer := range n.cfg.Peers {
+	acks := make(chan bool, len(n.peers()))
+	for _, peer := range n.peers() {
 		go func(peer string) { acks <- n.replicateTo(peer, term) }(peer)
 	}
 	got := 1
-	for range n.cfg.Peers {
+	for range n.peers() {
 		if got >= n.quorum() {
 			break
 		}

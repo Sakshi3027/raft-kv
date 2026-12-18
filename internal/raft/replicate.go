@@ -116,11 +116,11 @@ func (n *Node) advanceCommit() {
 			break // everything below is older too
 		}
 		count := 0
-		if n.persistedIndex >= idx {
+		if n.persistedIndex >= idx && n.isMember(n.cfg.ID) {
 			count = 1 // us, but only once it's on our disk
 		}
-		for _, m := range n.matchIndex {
-			if m >= idx {
+		for _, p := range n.peers() {
+			if n.matchIndex[p] >= idx {
 				count++
 			}
 		}

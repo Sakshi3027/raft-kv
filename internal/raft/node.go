@@ -44,6 +44,16 @@ type Config struct {
 	Rand *rand.Rand
 
 	Storage Storage // nil = nothing survives a restart
+
+	// Members is the starting config with addresses. nil = ID + Peers.
+	Members []*raftpb.Member
+	// Join means start with no config at all and wait to be added by a
+	// leader (raftctl add-node). such a node never starts an election on
+	// its own until it sees itself in a config.
+	Join bool
+	// OnMembership is called with n.mu held whenever the config changes,
+	// so the server can update addresses. must not call back into raft.
+	OnMembership func([]*raftpb.Member)
 }
 
 func DefaultConfig(id string, peers []string) Config {
@@ -86,6 +96,10 @@ type Node struct {
 	applyCh   chan ApplyMsg
 	applyCond *sync.Cond
 
+	members     []*raftpb.Member // current config, see membership.go
+	configIndex uint64           // index of the entry that set it, 0 = snapshot or bootstrap
+	snapMembers []*raftpb.Member // config as of the snapshot
+
 	// leader only, reset on every election win
 	nextIndex  map[string]uint64 // next entry to send each peer
 	matchIndex map[string]uint64 // highest entry known to be on each peer
@@ -110,6 +124,7 @@ func NewNode(cfg Config, trans Transport) *Node {
 		persistKick: make(chan struct{}, 1),
 	}
 	n.applyCond = sync.NewCond(&n.mu)
+	n.members = n.bootstrapMembers()
 	return n
 }
 
@@ -189,6 +204,3 @@ func (n *Node) lastLogIndexAndTerm() (uint64, uint64) {
 }
 
 // majority of the whole cluster, including this node
-func (n *Node) quorum() int {
-	return (len(n.cfg.Peers)+1)/2 + 1
-}

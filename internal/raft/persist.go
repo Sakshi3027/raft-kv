@@ -62,7 +62,10 @@ func (n *Node) load() error {
 	defer n.mu.Unlock()
 	n.currentTerm, n.votedFor = term, vote
 	n.log = log
-	defer func() { n.persistedIndex = n.lastIndex() }()
+	defer func() {
+		n.persistedIndex = n.lastIndex()
+		n.recomputeMembers()
+	}()
 	if snapIndex > 0 {
 		n.snapIndex, n.snapTerm, n.snapData = snapIndex, snapTerm, snapData
 		// the snapshot only ever holds committed entries

@@ -50,6 +50,9 @@ func (n *Node) truncateFrom(index uint64) {
 	n.log = n.log[:index-n.snapIndex-1]
 	n.persistedIndex = min(n.persistedIndex, index-1)
 	n.diskWrite(true, func(s Storage) { must("truncate log", s.TruncateLog(index)) })
+	if index <= n.configIndex {
+		n.recomputeMembers() // the config entry we were using is gone
+	}
 }
 
 // appendEntries is on disk before it returns, so acking after it is safe
@@ -58,6 +61,7 @@ func (n *Node) appendEntries(entries ...*raftpb.LogEntry) {
 	n.diskWrite(false, func(s Storage) { must("append log", s.AppendLog(entries)) })
 	n.log = append(n.log, entries...)
 	n.persistedIndex = n.lastIndex()
+	n.checkConfig(entries)
 }
 
 // appendInMemory is the leader's fast path: the entry goes out to followers
@@ -66,6 +70,7 @@ func (n *Node) appendEntries(entries ...*raftpb.LogEntry) {
 // majority once its own copy is on disk.
 func (n *Node) appendInMemory(entries ...*raftpb.LogEntry) {
 	n.log = append(n.log, entries...)
+	n.checkConfig(entries)
 	select {
 	case n.persistKick <- struct{}{}:
 	default:
@@ -110,4 +115,13 @@ func (n *Node) compactTo(index, term uint64) {
 	}
 	n.snapIndex, n.snapTerm = index, term
 	n.persistedIndex = max(n.persistedIndex, index)
+}
+
+func (n *Node) checkConfig(entries []*raftpb.LogEntry) {
+	for _, e := range entries {
+		if e.Type == raftpb.EntryType_CONFIG {
+			n.recomputeMembers()
+			return
+		}
+	}
 }
