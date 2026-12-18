@@ -53,6 +53,7 @@ func (n *Node) sendSnapshot(peer string, term uint64) bool {
 		return false
 	}
 	req := &raftpb.InstallSnapshotRequest{
+		Group:             n.cfg.Group,
 		Term:              term,
 		LeaderId:          n.cfg.ID,
 		LastIncludedIndex: n.snapIndex,

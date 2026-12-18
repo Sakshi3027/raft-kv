@@ -92,15 +92,21 @@ message NodeInfo {
   string client_addr = 3;
 }
 
+// membership is per raft group. with sharding each group changes on its own,
+// raftctl walks through all of them.
 message AddNodeRequest {
   NodeInfo node = 1;
+  uint32 group = 2;
 }
 
 message RemoveNodeRequest {
   string id = 1;
+  uint32 group = 2;
 }
 
-message MembersRequest {}
+message MembersRequest {
+  uint32 group = 1;
+}
 
 message MembershipResponse {
   Status status = 1;
@@ -108,4 +114,5 @@ message MembershipResponse {
   repeated NodeInfo nodes = 3;
   string leader = 4;
   string error = 5; // e.g. another change still in progress
+  uint32 shards = 6; // how many raft groups the cluster runs
 }

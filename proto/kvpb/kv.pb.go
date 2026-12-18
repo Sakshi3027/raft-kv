@@ -663,9 +663,12 @@ func (x *NodeInfo) GetClientAddr() string {
 	return ""
 }
 
+// membership is per raft group. with sharding each group changes on its own,
+// raftctl walks through all of them.
 type AddNodeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Node          *NodeInfo              `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	Group         uint32                 `protobuf:"varint,2,opt,name=group,proto3" json:"group,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -707,9 +710,17 @@ func (x *AddNodeRequest) GetNode() *NodeInfo {
 	return nil
 }
 
+func (x *AddNodeRequest) GetGroup() uint32 {
+	if x != nil {
+		return x.Group
+	}
+	return 0
+}
+
 type RemoveNodeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Group         uint32                 `protobuf:"varint,2,opt,name=group,proto3" json:"group,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -751,8 +762,16 @@ func (x *RemoveNodeRequest) GetId() string {
 	return ""
 }
 
+func (x *RemoveNodeRequest) GetGroup() uint32 {
+	if x != nil {
+		return x.Group
+	}
+	return 0
+}
+
 type MembersRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Group         uint32                 `protobuf:"varint,1,opt,name=group,proto3" json:"group,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -787,13 +806,21 @@ func (*MembersRequest) Descriptor() ([]byte, []int) {
 	return file_kv_proto_rawDescGZIP(), []int{11}
 }
 
+func (x *MembersRequest) GetGroup() uint32 {
+	if x != nil {
+		return x.Group
+	}
+	return 0
+}
+
 type MembershipResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        Status                 `protobuf:"varint,1,opt,name=status,proto3,enum=kv.Status" json:"status,omitempty"`
 	LeaderHint    string                 `protobuf:"bytes,2,opt,name=leader_hint,json=leaderHint,proto3" json:"leader_hint,omitempty"`
 	Nodes         []*NodeInfo            `protobuf:"bytes,3,rep,name=nodes,proto3" json:"nodes,omitempty"`
 	Leader        string                 `protobuf:"bytes,4,opt,name=leader,proto3" json:"leader,omitempty"`
-	Error         string                 `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"` // e.g. another change still in progress
+	Error         string                 `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`    // e.g. another change still in progress
+	Shards        uint32                 `protobuf:"varint,6,opt,name=shards,proto3" json:"shards,omitempty"` // how many raft groups the cluster runs
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -861,6 +888,13 @@ func (x *MembershipResponse) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *MembershipResponse) GetShards() uint32 {
+	if x != nil {
+		return x.Shards
+	}
+	return 0
 }
 
 type Snapshot_Pair struct {
@@ -974,12 +1008,15 @@ const file_kv_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\traft_addr\x18\x02 \x01(\tR\braftAddr\x12\x1f\n" +
 	"\vclient_addr\x18\x03 \x01(\tR\n" +
-	"clientAddr\"2\n" +
+	"clientAddr\"H\n" +
 	"\x0eAddNodeRequest\x12 \n" +
-	"\x04node\x18\x01 \x01(\v2\f.kv.NodeInfoR\x04node\"#\n" +
+	"\x04node\x18\x01 \x01(\v2\f.kv.NodeInfoR\x04node\x12\x14\n" +
+	"\x05group\x18\x02 \x01(\rR\x05group\"9\n" +
 	"\x11RemoveNodeRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x10\n" +
-	"\x0eMembersRequest\"\xab\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05group\x18\x02 \x01(\rR\x05group\"&\n" +
+	"\x0eMembersRequest\x12\x14\n" +
+	"\x05group\x18\x01 \x01(\rR\x05group\"\xc3\x01\n" +
 	"\x12MembershipResponse\x12\"\n" +
 	"\x06status\x18\x01 \x01(\x0e2\n" +
 	".kv.StatusR\x06status\x12\x1f\n" +
@@ -987,7 +1024,8 @@ const file_kv_proto_rawDesc = "" +
 	"leaderHint\x12\"\n" +
 	"\x05nodes\x18\x03 \x03(\v2\f.kv.NodeInfoR\x05nodes\x12\x16\n" +
 	"\x06leader\x18\x04 \x01(\tR\x06leader\x12\x14\n" +
-	"\x05error\x18\x05 \x01(\tR\x05error*-\n" +
+	"\x05error\x18\x05 \x01(\tR\x05error\x12\x16\n" +
+	"\x06shards\x18\x06 \x01(\rR\x06shards*-\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\x0e\n" +
 	"\n" +

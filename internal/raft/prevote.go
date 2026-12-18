@@ -22,6 +22,7 @@ func (n *Node) startPreVote() {
 	term := n.currentTerm
 	lastIndex, lastTerm := n.lastLogIndexAndTerm()
 	req := &raftpb.RequestVoteRequest{
+		Group:        n.cfg.Group,
 		Term:         term + 1, // the term we'd run in
 		CandidateId:  n.cfg.ID,
 		LastLogIndex: lastIndex,

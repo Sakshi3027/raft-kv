@@ -9,7 +9,9 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/Sakshi3027/raft-kv/internal/raft"
 	"github.com/Sakshi3027/raft-kv/proto/raftpb"
@@ -22,10 +24,13 @@ type Client struct {
 
 	mu    sync.Mutex
 	conns map[string]*grpc.ClientConn
+	// with multi-raft every group has its own member list. a connection
+	// stays open while any group still has that peer.
+	groups map[uint32]map[string]bool
 }
 
 func NewClient(addrs map[string]string) *Client {
-	return &Client{addrs: addrs, conns: map[string]*grpc.ClientConn{}}
+	return &Client{addrs: addrs, conns: map[string]*grpc.ClientConn{}, groups: map[uint32]map[string]bool{}}
 }
 
 func (c *Client) client(peer string) (raftpb.RaftClient, error) {
@@ -54,17 +59,22 @@ func (c *Client) client(peer string) (raftpb.RaftClient, error) {
 	return raftpb.NewRaftClient(conn), nil
 }
 
-// SetPeers swaps in a new peer list after a membership change. members
-// with no raft address (from an old bootstrap config) keep what we had.
+// SetPeers swaps in a new peer list after a membership change in group 0
 func (c *Client) SetPeers(members []*raftpb.Member, self string) {
+	c.SetGroupPeers(0, members, self)
+}
+
+// SetGroupPeers records group's members after a membership change. members
+// with no raft address (from an old bootstrap config) keep what we had.
+func (c *Client) SetGroupPeers(group uint32, members []*raftpb.Member, self string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	keep := map[string]bool{}
+	mine := map[string]bool{}
 	for _, m := range members {
 		if m.Id == self {
 			continue
 		}
-		keep[m.Id] = true
+		mine[m.Id] = true
 		if m.RaftAddr == "" || m.RaftAddr == c.addrs[m.Id] {
 			continue
 		}
@@ -72,6 +82,13 @@ func (c *Client) SetPeers(members []*raftpb.Member, self string) {
 		if conn, ok := c.conns[m.Id]; ok { // address changed, reconnect
 			conn.Close()
 			delete(c.conns, m.Id)
+		}
+	}
+	c.groups[group] = mine
+	keep := map[string]bool{}
+	for _, g := range c.groups {
+		for id := range g {
+			keep[id] = true
 		}
 	}
 	for id, conn := range c.conns {
@@ -123,31 +140,55 @@ func (c *Client) Close() {
 	c.conns = map[string]*grpc.ClientConn{}
 }
 
-// Server exposes a raft.Node over grpc.
+// Server exposes one or more raft nodes over grpc, picked by the group on
+// each request.
 type Server struct {
 	raftpb.UnimplementedRaftServer
-	node *raft.Node
+	nodes []*raft.Node // index = group
 }
 
-// RegisterRaft hooks node up to a grpc server
-func RegisterRaft(s *grpc.Server, node *raft.Node) {
-	raftpb.RegisterRaftServer(s, &Server{node: node})
+// RegisterRaft hooks nodes up to a grpc server, nodes[g] handles group g
+func RegisterRaft(s *grpc.Server, nodes ...*raft.Node) {
+	raftpb.RegisterRaftServer(s, &Server{nodes: nodes})
+}
+
+func (s *Server) node(group uint32) (*raft.Node, error) {
+	if int(group) >= len(s.nodes) {
+		return nil, status.Errorf(codes.NotFound, "no raft group %d here", group)
+	}
+	return s.nodes[group], nil
 }
 
 func (s *Server) RequestVote(_ context.Context, req *raftpb.RequestVoteRequest) (*raftpb.RequestVoteResponse, error) {
-	return s.node.HandleRequestVote(req), nil
+	n, err := s.node(req.Group)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleRequestVote(req), nil
 }
 
 func (s *Server) AppendEntries(_ context.Context, req *raftpb.AppendEntriesRequest) (*raftpb.AppendEntriesResponse, error) {
-	return s.node.HandleAppendEntries(req), nil
+	n, err := s.node(req.Group)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleAppendEntries(req), nil
 }
 
 func (s *Server) InstallSnapshot(_ context.Context, req *raftpb.InstallSnapshotRequest) (*raftpb.InstallSnapshotResponse, error) {
-	return s.node.HandleInstallSnapshot(req), nil
+	n, err := s.node(req.Group)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleInstallSnapshot(req), nil
 }
 
 func (s *Server) ReadIndex(ctx context.Context, req *raftpb.ReadIndexRequest) (*raftpb.ReadIndexResponse, error) {
-	return s.node.HandleReadIndex(ctx, req), nil
+	n, err := s.node(req.Group)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleReadIndex(ctx, req), nil
 }
 
 var _ raft.Transport = (*Client)(nil)

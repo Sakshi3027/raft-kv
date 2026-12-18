@@ -42,7 +42,11 @@ type Config struct {
 	// LeaseReads lets the leader answer reads without a heartbeat round
 	// while it holds a lease, see lease.go. off by default because it
 	// assumes clocks don't drift apart by more than LeaseSafety.
-	LeaseReads  bool
+	LeaseReads bool
+
+	// Group is this node's raft group when one process hosts several. it's
+	// stamped on every rpc so the receiving side knows which node it's for.
+	Group       uint32
 	LeaseSafety float64 // fraction of ElectionTimeoutMin the lease lasts, default 0.9
 
 	// Rand picks election timeouts. nil = the global source. the simulator

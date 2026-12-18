@@ -49,6 +49,8 @@ message RequestVoteRequest {
   uint64 last_log_term = 4;
   // pre-vote: "would you vote for me?" without anyone changing their term
   bool pre_vote = 5;
+  // which raft group this is for, when one server hosts several (multi-raft)
+  uint32 group = 15;
 }
 
 message RequestVoteResponse {
@@ -64,6 +66,8 @@ message AppendEntriesRequest {
   uint64 prev_log_term = 4;
   repeated LogEntry entries = 5;
   uint64 leader_commit = 6;
+  // which raft group this is for, when one server hosts several (multi-raft)
+  uint32 group = 15;
 }
 
 message AppendEntriesResponse {
@@ -82,13 +86,17 @@ message InstallSnapshotRequest {
   uint64 last_included_index = 3;
   uint64 last_included_term = 4;
   bytes data = 5;
+  // which raft group this is for, when one server hosts several (multi-raft)
+  uint32 group = 15;
 }
 
 message InstallSnapshotResponse {
   uint64 term = 1;
 }
 
-message ReadIndexRequest {}
+message ReadIndexRequest {
+  uint32 group = 15;
+}
 
 message ReadIndexResponse {
   bool ok = 1;       // false = not the leader (anymore)

@@ -95,7 +95,7 @@ func (n *Node) FollowerReadIndex(ctx context.Context) (uint64, error) {
 	if leader == "" {
 		return 0, ErrNoLeader
 	}
-	resp, err := n.trans.ReadIndex(ctx, leader, &raftpb.ReadIndexRequest{})
+	resp, err := n.trans.ReadIndex(ctx, leader, &raftpb.ReadIndexRequest{Group: n.cfg.Group})
 	if err != nil {
 		return 0, err
 	}

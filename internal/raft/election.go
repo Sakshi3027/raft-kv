@@ -65,6 +65,7 @@ func (n *Node) startElection() {
 	term := n.currentTerm
 	lastIndex, lastTerm := n.lastLogIndexAndTerm()
 	req := &raftpb.RequestVoteRequest{
+		Group:        n.cfg.Group,
 		Term:         term,
 		CandidateId:  n.cfg.ID,
 		LastLogIndex: lastIndex,

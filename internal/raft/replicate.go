@@ -39,6 +39,7 @@ func (n *Node) replicateTo(peer string, term uint64) bool {
 	}
 	prev := next - 1
 	req := &raftpb.AppendEntriesRequest{
+		Group:        n.cfg.Group,
 		Term:         term,
 		LeaderId:     n.cfg.ID,
 		PrevLogIndex: prev,
