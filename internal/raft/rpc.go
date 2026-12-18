@@ -106,6 +106,12 @@ func (n *Node) HandleAppendEntries(req *raftpb.AppendEntriesRequest) *raftpb.App
 			break
 		}
 		if n.termAt(e.Index) != e.Term {
+			if e.Index <= n.commitIndex {
+				// a correct leader always has every committed entry
+				// (leader completeness), so this one is broken. dropping a
+				// committed entry would lose data, refuse instead.
+				return resp
+			}
 			n.truncateFrom(e.Index)
 			n.appendEntries(req.Entries[i:]...)
 			break
