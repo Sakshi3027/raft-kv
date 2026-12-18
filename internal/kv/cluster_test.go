@@ -1,0 +1,154 @@
+package kv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Sakshi3027/raft-kv/internal/raft"
+	"github.com/Sakshi3027/raft-kv/proto/kvpb"
+	"github.com/Sakshi3027/raft-kv/proto/raftpb"
+)
+
+// bare-bones in-memory transport, just enough to run raft + kv together
+
+type net struct {
+	mu    sync.Mutex
+	nodes map[string]*raft.Node
+}
+
+type tr struct {
+	n *net
+}
+
+func (t tr) get(peer string) (*raft.Node, error) {
+	t.n.mu.Lock()
+	defer t.n.mu.Unlock()
+	if n, ok := t.n.nodes[peer]; ok {
+		return n, nil
+	}
+	return nil, errors.New("unknown peer")
+}
+
+func (t tr) RequestVote(_ context.Context, peer string, req *raftpb.RequestVoteRequest) (*raftpb.RequestVoteResponse, error) {
+	n, err := t.get(peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleRequestVote(req), nil
+}
+
+func (t tr) AppendEntries(_ context.Context, peer string, req *raftpb.AppendEntriesRequest) (*raftpb.AppendEntriesResponse, error) {
+	n, err := t.get(peer)
+	if err != nil {
+		return nil, err
+	}
+	return n.HandleAppendEntries(req), nil
+}
+
+type replica struct {
+	node *raft.Node
+	fsm  *FSM
+}
+
+func startReplicas(t *testing.T, size int) []replica {
+	t.Helper()
+	nw := &net{nodes: map[string]*raft.Node{}}
+	var ids []string
+	for i := 1; i <= size; i++ {
+		ids = append(ids, fmt.Sprintf("n%d", i))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var reps []replica
+	for _, id := range ids {
+		var peers []string
+		for _, p := range ids {
+			if p != id {
+				peers = append(peers, p)
+			}
+		}
+		node := raft.NewNode(raft.DefaultConfig(id, peers), tr{nw})
+		store, err := Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsm := NewFSM(store)
+		go fsm.Run(ctx, node.ApplyCh())
+		nw.nodes[id] = node
+		reps = append(reps, replica{node, fsm})
+	}
+	for _, r := range reps {
+		r.node.Start()
+	}
+	t.Cleanup(func() {
+		cancel()
+		for _, r := range reps {
+			r.node.Stop()
+			r.fsm.Store().Close()
+		}
+	})
+	return reps
+}
+
+func leader(t *testing.T, reps []replica) replica {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, r := range reps {
+			if r.node.Status().State == raft.Leader {
+				return r
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("no leader")
+	return replica{}
+}
+
+func TestReplicatedStoresMatch(t *testing.T) {
+	reps := startReplicas(t, 3)
+	l := leader(t, reps)
+
+	cmds := []*kvpb.Command{
+		{Op: kvpb.Command_PUT, Key: "user:1", Value: []byte("sakshi")},
+		{Op: kvpb.Command_PUT, Key: "user:2", Value: []byte("tmp")},
+		{Op: kvpb.Command_PUT, Key: "city", Value: []byte("boston")},
+		{Op: kvpb.Command_PUT, Key: "city", Value: []byte("sf")},
+		{Op: kvpb.Command_DELETE, Key: "user:2"},
+	}
+	var last uint64
+	for _, c := range cmds {
+		b, _ := EncodeCommand(c)
+		idx, _, ok := l.node.Propose(b)
+		if !ok {
+			t.Fatal("leader changed mid test")
+		}
+		last = idx
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, r := range reps {
+		if _, err := r.fsm.WaitApplied(ctx, last); err != nil {
+			t.Fatalf("%s never applied index %d: %v", r.node.Status().ID, last, err)
+		}
+	}
+
+	want := map[string]string{"user:1": "sakshi", "city": "sf"}
+	for _, r := range reps {
+		id := r.node.Status().ID
+		for k, v := range want {
+			got, found, _ := r.fsm.Store().Get(k)
+			if !found || string(got) != v {
+				t.Errorf("%s: %s = %q (found=%v), want %q", id, k, got, found, v)
+			}
+		}
+		if _, found, _ := r.fsm.Store().Get("user:2"); found {
+			t.Errorf("%s: user:2 should be gone", id)
+		}
+	}
+}
