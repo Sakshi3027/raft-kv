@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,6 +17,9 @@ import (
 // Metrics has its own registry so tests can make as many as they want
 type Metrics struct {
 	Registry *prometheus.Registry
+
+	mu          sync.Mutex
+	leaderKnown map[int]bool // group -> knows its leader, for /readyz
 
 	// raft metrics carry a group label, one series per raft group
 	term        *prometheus.GaugeVec
@@ -97,6 +101,7 @@ func (m *Metrics) WatchGroup(ctx context.Context, group int, node *raft.Node, ev
 		} else {
 			isLeader.Set(0)
 		}
+		m.setLeaderKnown(group, s.Leader != "")
 		commitIndex.Set(float64(s.CommitIndex))
 		lastIndex.Set(float64(s.LastIndex))
 		snapIndex.Set(float64(s.SnapIndex))
@@ -109,11 +114,45 @@ func (m *Metrics) WatchGroup(ctx context.Context, group int, node *raft.Node, ev
 	}
 }
 
-// Handler serves /metrics and /healthz
+func (m *Metrics) setLeaderKnown(group int, known bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.leaderKnown == nil {
+		m.leaderKnown = map[int]bool{}
+	}
+	m.leaderKnown[group] = known
+}
+
+// ready means every raft group this node hosts knows who its leader is,
+// i.e. the node has joined and can route a request somewhere useful
+func (m *Metrics) ready() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.leaderKnown) == 0 {
+		return false
+	}
+	for _, ok := range m.leaderKnown {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Handler serves /metrics, /healthz (the process is up) and /readyz (the
+// node is part of a cluster with a leader). kubernetes uses the first for
+// liveness and the second for readiness
 func (m *Metrics) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !m.ready() {
+			http.Error(w, "no leader yet", http.StatusServiceUnavailable)
+			return
+		}
 		w.Write([]byte("ok\n"))
 	})
 	return mux
