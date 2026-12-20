@@ -1,11 +1,14 @@
-# build
-FROM golang:1.26-alpine AS build
+# build. runs on the builder's own arch and cross compiles, so an arm64
+# image doesn't mean compiling under qemu
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/raft-kv ./cmd/server \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/raftctl ./cmd/client
+RUN export CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+ && go build -trimpath -ldflags="-s -w" -o /out/raft-kv ./cmd/server \
+ && go build -trimpath -ldflags="-s -w" -o /out/raftctl ./cmd/client
 
 # image for test/jepsen: same binaries plus iptables and tc so the tests can
 # cut real network links. runs as root because iptables needs it.
